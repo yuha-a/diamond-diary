@@ -1575,17 +1575,61 @@ document.addEventListener("click", async (ev) => {
   }
 });
 $("gateOut").onclick = () => cloud?.signOut();
+let authReady = false,
+  loginPending = false,
+  initError = "";
+function authError(e) {
+  const code = e?.code || "";
+  const tips = {
+    "auth/unauthorized-domain":
+      "Firebase Authenticationの承認済みドメインに公開先のホスト名を追加してください。",
+    "auth/operation-not-allowed":
+      "Firebase Authenticationのログイン方法でGoogleを有効にしてください。",
+    "auth/popup-blocked":
+      "ブラウザのポップアップを許可して再試行してください。",
+    "auth/popup-closed-by-user":
+      "ログイン画面が閉じられました。再試行してください。",
+    "auth/network-request-failed":
+      "ネットワーク接続や広告ブロッカーを確認してください。",
+    "auth/invalid-api-key": "FirebaseのWebアプリ設定を確認してください。",
+  };
+  return [tips[code], code, e?.message || String(e)]
+    .filter(Boolean)
+    .join(" / ");
+}
 $("login").onclick = async () => {
-  if (!cloud) {
-    gate("firebase-config.js のFirebase設定を確認してください。");
+  if (!authReady || !cloud) {
+    if (initError) {
+      location.reload();
+      return;
+    }
+    $("gateMsg").textContent =
+      "認証機能を読み込み中です。少ししてから再度押してください。";
     return;
   }
+  if (loginPending) return;
+  loginPending = true;
+  $("login").disabled = true;
+  $("login").textContent = "ログイン中…";
+  $("gateMsg").textContent = "Googleの認証画面を開いています。";
   try {
     await cloud.login();
   } catch (e) {
-    gate("ログインできませんでした：" + e.message);
+    console.error("Google sign-in failed", e);
+    gate("ログインできませんでした：" + authError(e));
+  } finally {
+    loginPending = false;
+    $("login").disabled = false;
+    $("login").textContent = "Googleでログイン";
   }
 };
+window.ddBootReady = true;
+function initFailed(message) {
+  initError = message;
+  authReady = false;
+  gate(message);
+  $("login").textContent = "再読み込み";
+}
 async function showAdmin() {
   if (!cloud?.admin) return;
   let existing = $("adminPanel");
@@ -1634,12 +1678,34 @@ async function showAdmin() {
 (async () => {
   let cfg = window.DD_FIREBASE_CONFIG;
   if (!cfg?.apiKey || !cfg?.projectId) {
-    gate("Firebase未設定です。管理者にお問い合わせください。");
+    initFailed("Firebase未設定です。firebase-config.jsを確認してください。");
     return;
   }
   try {
-    let mod = await import("./firebase.mjs");
+    let timeout;
+    let mod;
+    try {
+      mod = await Promise.race([
+        import("./firebase.mjs?v=1.3.1"),
+        new Promise((_, reject) => {
+          timeout = setTimeout(
+            () =>
+              reject(
+                Error(
+                  "Firebase SDKの読み込みがタイムアウトしました。ネットワークやコンテンツブロッカーを確認してください。",
+                ),
+              ),
+            15000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
     cloud = mod.connect(cfg);
+    authReady = true;
+    $("login").textContent = "Googleでログイン";
+    $("gateMsg").textContent = "Googleログインで自分の家計簿を開きます。";
     cloud.watchAuth(async (u) => {
       let epoch = ++gateEpoch;
       unsub?.();
@@ -1722,6 +1788,7 @@ async function showAdmin() {
       }
     });
   } catch (e) {
-    gate("Firebaseを読み込めません：" + e.message);
+    console.error("Firebase initialization failed", e);
+    initFailed("Firebaseを読み込めません：" + authError(e));
   }
 })();
