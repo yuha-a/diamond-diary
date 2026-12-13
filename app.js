@@ -72,24 +72,21 @@ const GEM_PALETTES = {
   rose: ["#eab4ca", "#c789a5", "#d18da9"],
   serenity: ["#acc5ed", "#819dcb", "#83a1d3"],
   green: ["#a3dcb5", "#559b70", "#63ad82"],
-  blue: ["#629be8", "#3567b4", "#447ac9"],
   black: ["#626579", "#272a35", "#333745"],
   red: ["#ed8995", "#bc475b", "#ce5369"],
   yellow: ["#f8df80", "#c39a37", "#e3b84c"],
 };
 const GEM_NAMES = {
-  rose: "ローズクォーツ",
-  serenity: "セレニティ",
+  rose: "ピンク",
+  serenity: "ブルー",
   green: "グリーン",
-  blue: "ブルー",
   black: "ブラック",
   red: "レッド",
   yellow: "イエロー",
 };
 const THEME_NAMES = {
-  pair: "ローズクォーツ＆セレニティ",
+  pair: "ピンク＆ブルー",
   green: "グリーン",
-  blue: "ブルー",
   black: "ブラック",
   red: "レッド",
   yellow: "イエロー",
