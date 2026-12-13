@@ -1,0 +1,1188 @@
+"use strict";
+const M = DD,
+  $ = (id) => document.getElementById(id),
+  esc = (v) =>
+    String(v ?? "").replace(
+      /[&<>"']/g,
+      (c) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[c],
+    ),
+  yen = (n) => "¥" + Number(n).toLocaleString("ja-JP"),
+  fmt = (d) => d.slice(5).replace("-", "/"),
+  opt = (v, n, sel) =>
+    `<option value="${esc(v)}" ${v === sel ? "selected" : ""}>${esc(n)}</option>`,
+  btn = (a, n, id = "", cls = "secondary") =>
+    `<button class="${cls}" data-act="${a}" data-id="${esc(id)}">${n}</button>`,
+  card = (title, content, extra = "") =>
+    `<section class="card"><div class="section-title"><h2>${title}</h2>${extra}</div>${content}</section>`,
+  field = (n, x) => `<div class="field"><label>${n}</label>${x}</div>`,
+  input = (n, v = "", type = "text", extra = "") =>
+    `<input name="${n}" type="${type}" value="${esc(v)}" ${extra}>`,
+  select = (n, options, v) =>
+    `<select name="${n}">${options.map(([id, name]) => opt(id, name, v)).join("")}</select>`,
+  kinds = {
+    expense: "支出",
+    income: "収入",
+    charge: "チャージ",
+    transfer: "振替",
+    saving: "貯金",
+    settle: "カード引落",
+    adjust: "残高修正",
+  },
+  types = {
+    bank: "銀行口座",
+    cash: "現金",
+    wallet: "電子マネー",
+    saving: "貯金口座",
+    card: "クレジットカード",
+  },
+  gem = (c = "rose", size = 20) =>
+    `<svg width="${size}" height="${size}" viewBox="0 0 40 36" aria-hidden="true"><path d="M10 3H30L38 13L20 34L2 13Z" fill="${c === "blue" ? "#acc5ed" : "#eab4ca"}" stroke="${c === "blue" ? "#819dcb" : "#c789a5"}"/><path d="M2 13L20 34L14 13ZM38 13L20 34L26 13Z" fill="${c === "blue" ? "#83a1d3" : "#d18da9"}"/><path d="M10 3L14 13L20 3L26 13L30 3M2 13H38M14 13L20 34L26 13" fill="none" stroke="white" stroke-width=".8"/></svg>`;
+let s = M.defaults(),
+  tab = "calendar",
+  ref = M.today(),
+  selected = ref,
+  mode = "counted",
+  demo = false,
+  cloud = null,
+  user = null,
+  rev = 0,
+  busy = false,
+  edit = null,
+  unsub = null,
+  profileUnsub = null,
+  adminUnsub = null,
+  newGems = [],
+  scrollToPeriod = true,
+  gateEpoch = 0,
+  pendingRemote = null,
+  approved = false;
+const period = () => M.bounds(ref, s.startDay),
+  aName = (id) => M.get(s, id)?.name || "—",
+  cName = (id) => s.categories.find((c) => c.id === id)?.name || "—",
+  mName = (id) => M.method(s, id)?.name || "—",
+  actual = (e) => (e.kind === "expense" ? e.amount : 0),
+  sum = M.sum;
+let timer;
+function toast(msg) {
+  $("toast").textContent = msg;
+  $("toast").classList.remove("hidden");
+  clearTimeout(timer);
+  timer = setTimeout(() => $("toast").classList.add("hidden"), 3500);
+}
+function gate(msg) {
+  $("gate").classList.remove("hidden");
+  $("app").classList.add("hidden");
+  $("navWrap").classList.add("hidden");
+  $("gateMsg").textContent = msg;
+  $("gateOut").classList.toggle("hidden", !user);
+  $("login").classList.toggle("hidden", !!user);
+  $("demo").classList.toggle("hidden", !!user);
+}
+function show() {
+  $("gate").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  $("navWrap").classList.remove("hidden");
+  $("userLabel").textContent = demo
+    ? "デモモード"
+    : user?.displayName || "家計簿";
+  $("demoBanner").innerHTML = demo
+    ? '<div class="demo">サンプルデータ・保存なし ' +
+      btn("exit", "デモ終了") +
+      "</div>"
+    : "";
+  render();
+}
+function syncText(t) {
+  $("sync").textContent = t;
+}
+async function mutate(fn) {
+  if (busy) return false;
+  busy = true;
+  let next = structuredClone(s);
+  try {
+    fn(next);
+    for (let d of Object.keys(next.claimed))
+      if (!M.reward(next, d)) delete next.claimed[d];
+    if (demo) {
+      s = next;
+    } else {
+      let epoch = gateEpoch,
+        uid = user?.uid;
+      if (!cloud || !uid || !approved)
+        throw Error("承認済みログインが必要です");
+      syncText("同期中…");
+      let written = await cloud.write(uid, rev, next);
+      if (epoch !== gateEpoch || uid !== user?.uid || !approved) return false;
+      s = next;
+      rev = written;
+      syncText("同期済み");
+    }
+    render();
+    return true;
+  } catch (e) {
+    toast(e.message || "保存に失敗しました");
+    syncText(demo ? "保存なし" : "保存できませんでした");
+    return false;
+  } finally {
+    busy = false;
+    if (pendingRemote) {
+      let r = pendingRemote;
+      pendingRemote = null;
+      if (approved && r.rev > rev) {
+        s = r.state;
+        rev = r.rev;
+        render();
+        syncText("同期済み");
+      }
+    }
+  }
+}
+function render() {
+  let p = period(),
+    t = M.totals(s, p),
+    bal = M.balances(s, M.today()),
+    net = sum(Object.values(bal));
+  $("period").textContent =
+    `${p.start.replaceAll("-", "/")} ～ ${p.end.replaceAll("-", "/")}`;
+  $("total").textContent = yen(t.expense);
+  $("metrics").innerHTML = [
+    ["収入", yen(t.income)],
+    ["収支", yen(t.net)],
+    ["貯金", yen(t.saving)],
+    ["純資産（現在）", yen(net)],
+  ]
+    .map(
+      ([l, v]) =>
+        `<div class="metric"><span>${l}</span><strong>${v}</strong></div>`,
+    )
+    .join("");
+  $("nav").innerHTML = [
+    ["calendar", "▦", "記録"],
+    ["report", "◔", "分析"],
+    ["assets", "▤", "資産"],
+    ["collection", "◇", "収集"],
+    ["settings", "⚙", "設定"],
+  ]
+    .map(
+      ([id, i, n]) =>
+        `<button data-tab="${id}" class="${id === tab ? "active" : ""}"><span style="font-size:23px;line-height:1">${i}</span>${n}</button>`,
+    )
+    .join("");
+  let old = $("calScroll")?.scrollTop || 0;
+  ({
+    calendar: calendar,
+    report: report,
+    assets: assets,
+    collection: collection,
+    settings: settings,
+  })[tab](p, t);
+  if (tab === "calendar") {
+    let el = $("calScroll");
+    if (scrollToPeriod) {
+      el.scrollTop = $("currentPeriod").offsetTop;
+      scrollToPeriod = false;
+    } else el.scrollTop = old;
+  }
+}
+function calendar(p, t) {
+  let periods = [
+    M.bounds(M.add(p.start, -1), s.startDay),
+    p,
+    M.bounds(p.next, s.startDay),
+  ];
+  let grid = periods
+    .map((b, i) => {
+      let ds = M.days(b),
+        prefix = M.date(b.start).getDay(),
+        cells = Array(prefix).fill("");
+      cells.push(...ds);
+      while (cells.length % 7) cells.push("");
+      return `<div class="period-block" ${i === 1 ? 'id="currentPeriod"' : ""}><h3>${b.start.slice(0, 4)}年 ${fmt(b.start)} – ${fmt(b.end)}</h3><div class="week">${cells
+        .map((d) => {
+          if (!d) return '<span class="day out"></span>';
+          let es = s.entries.filter((e) => e.date === d),
+            r = M.reward(s, d),
+            n = sum(es, (e) => M.counted(s, e));
+          return `<button data-day="${d}" class="day ${d === selected ? "selected" : ""} ${d === M.today() ? "today" : ""} ${d > M.today() ? "future" : ""}"><span class="num">${Number(d.slice(-2))}</span><span class="amount">${es.length || s.closed[d] ? yen(n) : "—"}</span><span class="dots">${[
+            ...new Set(es.map((e) => e.category)),
+          ]
+            .slice(0, 4)
+            .map(
+              (id) =>
+                `<i class="dot" style="background:${esc(s.categories.find((c) => c.id === id)?.color || "#aaa")}"></i>`,
+            )
+            .join(
+              "",
+            )}</span>${r ? `<span class="gemtiny" style="opacity:${s.claimed[d] ? 1 : 0.45}">${gem(r, 15)}</span>` : ""}</button>`;
+        })
+        .join("")}</div></div>`;
+    })
+    .join("");
+  let es = s.entries.filter((e) => e.date === selected),
+    r = M.reward(s, selected),
+    future = selected > M.today();
+  $("view").innerHTML =
+    card(
+      "縦スクロールカレンダー",
+      `<div class="weekdays">${["日", "月", "火", "水", "木", "金", "土"].map((d) => `<span>${d}</span>`).join("")}</div><div id="calScroll" class="calendar-scroll" style="position:relative">${grid}</div><p class="subtle">前後の期間もスクロールできます。矢印でさらに移動。</p>`,
+    ) +
+    card(
+      `${selected.replaceAll("-", "/")} の記録`,
+      es.map(entryRow).join("") || '<p class="empty">記録なし</p>',
+      future ? "" : btn("entry", "＋ 記録", "", "primary"),
+    ) +
+    (!future
+      ? card(
+          "今日のダイヤ",
+          `<p>${r ? gem(r, 22) + " " + (r === "blue" ? "0円Day" : "記録Day") : "未記録の日です"}</p><div class="actions">${!es.length ? btn("closed", s.closed[selected] ? "0円Dayを取り消す" : "0円Dayを記録") : ""}${r ? `<button class="primary" data-act="claim" ${s.claimed[selected] ? "disabled" : ""}>${s.claimed[selected] ? "獲得済み" : "ダイヤを獲得"}</button>` : ""}</div>`,
+        )
+      : "");
+}
+function entryRow(e) {
+  return `<div class="entry"><div class="desc"><strong>${esc(e.note || kinds[e.kind])}</strong><small>${esc(kinds[e.kind])} · ${esc(e.kind === "expense" ? mName(e.method) : [e.from && aName(e.from), e.to && aName(e.to)].filter(Boolean).join(" → "))}${e.category ? " · " + esc(cName(e.category)) : ""}${e.ruleId ? " · 定期" : ""}</small></div><div class="value">${yen(e.amount)}${["expense", "charge"].includes(e.kind) ? `<small>計上 ${yen(M.counted(s, e))}</small>` : ""}</div>${e.kind === "adjust" ? "" : btn("entry", "編集", e.id, "iconbtn")}</div>`;
+}
+function report(p, t) {
+  let f = mode === "actual" ? actual : (e) => M.counted(s, e),
+    total = sum(t.es, f),
+    cats = s.categories
+      .map((c) => ({
+        ...c,
+        v: sum(
+          t.es.filter((e) => e.category === c.id),
+          f,
+        ),
+      }))
+      .sort((a, b) => b.v - a.v),
+    start = 0,
+    stops = cats
+      .filter((c) => c.v > 0)
+      .map((c) => {
+        let a = start;
+        start += (c.v / total) * 100;
+        return `${c.color} ${a}% ${start}%`;
+      });
+  $("view").innerHTML =
+    card(
+      "カテゴリ別支出",
+      `<div class="chart-mode">${btn("mode", "家計簿計上額", "counted", mode === "counted" ? "secondary active" : "secondary")}${btn("mode", "実際の利用額", "actual", mode === "actual" ? "secondary active" : "secondary")}</div><div class="donut" style="background:${total ? "conic-gradient(" + stops.join(",") + ")" : "#eeeaf2"}"><div class="donut-inner"><small>合計</small><strong>${yen(total)}</strong></div></div>${cats.map((c) => `<div class="report-row"><i class="dot" style="background:${esc(c.color)}"></i><span>${esc(c.name)}</span><strong>${yen(c.v)}</strong><span class="percent">${total ? ((100 * c.v) / total).toFixed(1) : 0}%</span></div>`).join("")}<p class="subtle">実際の利用額にはチャージ自体を含めません。</p>`,
+    ) +
+    card(
+      "支払い方法別",
+      s.methods
+        .map(
+          (m) =>
+            `<div class="entry"><div class="desc"><strong>${esc(m.name)}</strong></div><div class="value">${yen(
+              sum(
+                t.es.filter((e) => e.method === m.id),
+                f,
+              ),
+            )}</div></div>`,
+        )
+        .join("") || '<p class="empty">支払い方法を登録してください。</p>',
+    ) +
+    card(
+      "期間別収支（直近6期間）",
+      Array.from({ length: 6 }, (_, i) => {
+        let d = M.month(p.start, i - 5, s.startDay),
+          v = M.totals(s, M.bounds(d, s.startDay));
+        return `<div class="entry"><div class="desc"><strong>${d.slice(0, 7)}</strong><small>収入 ${yen(v.income)} / 支出 ${yen(v.expense)}</small></div><div class="value">${yen(v.net)}</div></div>`;
+      }).join(""),
+    );
+}
+function assets() {
+  let b = M.balances(s, M.today()),
+    positive = sum(
+      s.accounts.filter((a) => a.type !== "card"),
+      (a) => b[a.id],
+    ),
+    debt = -sum(
+      s.accounts.filter((a) => a.type === "card"),
+      (a) => b[a.id],
+    );
+  $("view").innerHTML =
+    card(
+      "資産残高（現在）",
+      `<div class="summary-grid"><div class="metric"><span>資産合計</span><strong>${yen(positive)}</strong></div><div class="metric"><span>カード未払い</span><strong>${yen(debt)}</strong></div><div class="metric"><span>純資産</span><strong>${yen(positive - debt)}</strong></div><div class="metric"><span>貯金口座残高</span><strong>${yen(
+        sum(
+          s.accounts.filter((a) => a.type === "saving"),
+          (a) => b[a.id],
+        ),
+      )}</strong></div></div>${
+        s.accounts
+          .map((a) => {
+            let st = a.type === "card" ? M.statement(s, a, M.today()) : null;
+            return `<div class="entry"><div class="desc"><strong>${esc(a.name)}</strong><small>${types[a.type]}${st ? ` · 締め ${a.closeDay}日 / 引落 ${a.dueDay}日` : ""}</small>${st ? `<small>利用期間 ${fmt(st.start)}–${fmt(st.close)}：${yen(st.use)}<br>引落予定 ${st.due}（利用額参考）</small>` : ""}</div><div class="value">${yen(a.type === "card" ? -b[a.id] : b[a.id])}<div class="row-actions">${btn("account", "編集", a.id, "iconbtn")}${btn("adjust", "残高修正", a.id, "iconbtn")}</div></div></div>`;
+          })
+          .join("") || '<p class="empty">最初に口座を登録してください。</p>'
+      }`,
+      btn("account", "＋ 口座", "", "primary"),
+    ) +
+    card(
+      "資産の移動",
+      `<div class="actions">${btn("kind", "振替", "transfer")}${btn("kind", "貯金", "saving")}${btn("kind", "カード引落", "settle")}</div><p class="subtle">振替・貯金・カード引落は支出に二重計上しません。カード引落は手動記録です。</p>`,
+    );
+}
+function collection(p) {
+  let ds = M.days(p).filter((d) => M.reward(s, d)),
+    claimed = ds.filter((d) => s.claimed[d]),
+    available = ds.filter((d) => !s.claimed[d]),
+    past = [
+      ...new Set(
+        Object.keys(s.claimed)
+          .filter((d) => s.claimed[d] && M.reward(s, d))
+          .map((d) => M.bounds(d, s.startDay).start),
+      ),
+    ]
+      .filter((d) => d !== p.start)
+      .sort()
+      .reverse();
+  $("view").innerHTML =
+    card(
+      "ダイヤの貯金箱",
+      `<div class="jar"><div class="jar-graphic"><div class="jar-lid"></div><div class="jar-body">${claimed.map((d, i) => `<span class="${newGems.includes(d) ? "gem-new" : ""}" style="--tilt:${((i * 37) % 43) - 21}deg">${gem(M.reward(s, d), 24)}</span>`).join("")}</div></div><div class="gem-count">${claimed.length} / ${M.days(p).length} 粒</div><small>記録した日々が、少しずつ宝石に。</small><button class="primary" data-act="claim-all" ${available.length ? "" : "disabled"}>${available.length ? `${available.length} 粒を貯金箱に入れる` : "獲得できるダイヤはありません"}</button></div><div class="legend"><span>${gem("rose")}記録日</span><span>${gem("blue")}0円Day</span></div><div class="gem-pool">${claimed.map((d) => `<div class="gem-card">${gem(M.reward(s, d), 29)}<strong>${fmt(d)}</strong>${M.reward(s, d) === "blue" ? "0円Day" : "記録"}</div>`).join("")}</div>`,
+    ) +
+    card(
+      "過去のコレクション",
+      past
+        .map(
+          (d) =>
+            `<button class="archive full" data-act="period" data-id="${d}"><span>${d} ～ ${M.bounds(d, s.startDay).end}</span><strong>${M.days(M.bounds(d, s.startDay)).filter((x) => s.claimed[x] && M.reward(s, x)).length} 粒 ›</strong></button>`,
+        )
+        .join("") ||
+        '<p class="empty">過去のコレクションはここに残ります。</p>',
+    );
+  newGems = [];
+}
+function settings() {
+  $("view").innerHTML =
+    card(
+      "集計期間",
+      `<div class="settings-row"><div class="grow">毎月の開始日</div><select id="startDay">${Array.from({ length: 31 }, (_, i) => opt(i + 1, i + 1 + "日", s.startDay)).join("")}</select></div><p class="subtle">変更すると過去の期間・コレクションの区切りも再集計します。</p>`,
+    ) +
+    card(
+      "カテゴリラベル",
+      s.categories
+        .map(
+          (c) =>
+            `<div class="entry"><i class="dot" style="background:${esc(c.color)};width:16px;height:16px"></i><div class="desc">${esc(c.name)}</div>${btn("cat", "編集", c.id, "iconbtn")}</div>`,
+        )
+        .join(""),
+      btn("cat", "＋ 追加", "", "iconbtn"),
+    ) +
+    card(
+      "支払い方法",
+      s.methods
+        .map(
+          (m) =>
+            `<div class="entry"><div class="desc"><strong>${esc(m.name)}</strong><small>${esc(aName(m.account))} · ${m.mode === "charge" ? "チャージ時計上" : "使用時計上"}</small></div>${btn("method", "編集", m.id, "iconbtn")}</div>`,
+        )
+        .join("") ||
+        '<p class="empty">口座登録後に支払い方法を追加できます。</p>',
+      btn("method", "＋ 追加", "", "iconbtn"),
+    ) +
+    card(
+      "定期収入・支出",
+      s.rules
+        .map(
+          (r) =>
+            `<div class="entry"><div class="desc"><strong>${esc(r.template.note || kinds[r.template.kind])}</strong><small>毎月${r.day}日 · ${yen(r.template.amount)} · ${r.active ? "有効" : "停止"}</small></div>${btn("rule", "編集", r.id, "iconbtn")}</div>`,
+        )
+        .join("") || '<p class="empty">給与・固定費などを登録できます。</p>',
+      btn("rule", "＋ 追加", "", "iconbtn"),
+    ) +
+    card(
+      "アカウントとデータ",
+      `<p class="muted">${demo ? "デモの変更は保存されません。" : "Google認証・ユーザー別クラウド保存"}</p><div class="actions">${btn("export", "JSON出力")}${btn("exit", demo ? "デモ終了" : "ログアウト")}</div>${!demo && cloud?.admin ? btn("admin", "承認管理", "", "primary") : ""}`,
+    );
+}
+function openForm(type, id = "", kind = "expense") {
+  edit = { type, id, kind };
+  let e = {
+    entry: s.entries,
+    account: s.accounts,
+    cat: s.categories,
+    method: s.methods,
+    rule: s.rules,
+  }[type]?.find((x) => x.id === id);
+  let v = e || {};
+  $("dlgTitle").textContent =
+    {
+      entry: "記録",
+      account: "口座",
+      cat: "カテゴリ",
+      method: "支払い方法",
+      rule: "定期登録",
+      adjust: "残高修正",
+    }[type] + (e ? "を編集" : "");
+  $("del").classList.toggle("hidden", !e || type === "adjust");
+  $("formHint").classList.add("hidden");
+  let accounts = s.accounts.map((a) => [a.id, a.name]),
+    methods = s.methods.map((m) => [m.id, m.name]),
+    cats = s.categories.map((c) => [c.id, c.name]);
+  let body = "";
+  if (type === "account") {
+    body =
+      field(
+        "口座名",
+        input("name", v.name, "text", 'required maxlength="40"'),
+      ) +
+      field("種別", select("type", Object.entries(types), v.type || "bank")) +
+      field(
+        "開始日",
+        input(
+          "openingDate",
+          v.openingDate || M.today(),
+          "date",
+          `required max="${M.today()}"`,
+        ),
+      ) +
+      field(
+        "開始残高（カードは未払い額を正数で入力）",
+        input(
+          "opening",
+          v.type === "card" ? -v.opening : (v.opening ?? 0),
+          "number",
+          'required step="1"',
+        ),
+      ) +
+      field(
+        "カード締め日",
+        input(
+          "closeDay",
+          v.closeDay || 15,
+          "number",
+          'min="1" max="31" required',
+        ),
+      ) +
+      field(
+        "カード引落日",
+        input("dueDay", v.dueDay || 27, "number", 'min="1" max="31" required'),
+      ) +
+      field(
+        "引落月",
+        select(
+          "dueOffset",
+          [
+            ["0", "締め月と同じ月"],
+            ["1", "翌月"],
+            ["2", "翌々月"],
+          ],
+          String(v.dueOffset ?? (v.dueDay <= v.closeDay ? 1 : 0)),
+        ),
+      );
+  } else if (type === "cat") {
+    body =
+      field(
+        "ラベル名",
+        input("name", v.name, "text", 'required maxlength="24"'),
+      ) + field("色", input("color", v.color || "#dca7bd", "color"));
+  } else if (type === "method") {
+    if (!accounts.length)
+      return toast("先に資産タブで口座を登録してください。");
+    body =
+      field("名称", input("name", v.name, "text", 'required maxlength="30"')) +
+      field("紐付け口座", select("account", accounts, v.account)) +
+      field(
+        "計上タイミング",
+        select(
+          "mode",
+          [
+            ["use", "使用時"],
+            ["charge", "チャージ時"],
+          ],
+          v.mode || "use",
+        ),
+      );
+  } else if (type === "adjust") {
+    let a = M.get(s, id);
+    body =
+      field("口座", `<strong>${esc(a.name)}</strong>`) +
+      field(
+        "現在の正しい残高（カードは未払い額）",
+        input(
+          "target",
+          a.type === "card"
+            ? -M.balances(s, M.today())[id]
+            : M.balances(s, M.today())[id],
+          "number",
+          'step="1" required',
+        ),
+      ) +
+      field("メモ", input("note", "残高調整"));
+  } else {
+    if (!accounts.length)
+      return toast("先に資産タブで口座を登録してください。");
+    let x = type === "rule" ? v.template || {} : v;
+    kind = x.kind || kind;
+    let allowed =
+      type === "rule"
+        ? [
+            ["expense", "支出"],
+            ["income", "収入"],
+          ]
+        : Object.entries(kinds).filter(([k]) => k !== "adjust");
+    body =
+      field("種別", select("kind", allowed, kind)) +
+      (type === "rule"
+        ? field(
+            "開始日",
+            input("start", v.start || M.today(), "date", "required"),
+          ) +
+          field(
+            "毎月の日付",
+            input(
+              "day",
+              v.day || Number(M.today().slice(-2)),
+              "number",
+              'min="1" max="31" required',
+            ),
+          ) +
+          field("終了日（任意）", input("end", v.end || "", "date")) +
+          field(
+            "状態",
+            select(
+              "active",
+              [
+                ["yes", "有効"],
+                ["no", "停止"],
+              ],
+              v.active === false ? "no" : "yes",
+            ),
+          )
+        : field(
+            "日付",
+            input(
+              "date",
+              x.date || selected,
+              "date",
+              `required max="${M.today()}"`,
+            ),
+          )) +
+      field(
+        "金額（円）",
+        input("amount", x.amount ?? "", "number", 'min="1" step="1" required'),
+      ) +
+      field("内容・メモ", input("note", x.note, "text", 'maxlength="100"')) +
+      `<div id="methodField">${field("支払い方法", select("method", methods, x.method))}</div><div id="catField">${field("カテゴリ", select("category", cats, x.category || "other"))}</div><div id="fromField">${field("支払元", select("from", accounts, x.from))}</div><div id="toField">${field("入金先", select("to", accounts, x.to))}</div>`;
+  }
+  $("fields").innerHTML = body;
+  if (type === "entry" || type === "rule") {
+    let form = $("form");
+    let refresh = () => {
+      let k = form.elements.kind.value,
+        m = M.method(s, form.elements.method.value);
+      $("methodField").classList.toggle(
+        "hidden",
+        !["expense", "charge"].includes(k),
+      );
+      $("catField").classList.toggle(
+        "hidden",
+        !["expense", "charge"].includes(k),
+      );
+      $("fromField").classList.toggle(
+        "hidden",
+        !["charge", "transfer", "saving", "settle"].includes(k),
+      );
+      $("toField").classList.toggle(
+        "hidden",
+        !["income", "transfer", "saving", "settle"].includes(k),
+      );
+      $("formHint").classList.remove("hidden");
+      $("formHint").textContent =
+        k === "expense"
+          ? m
+            ? `${m.mode === "charge" ? "利用時計上0円" : "利用時計上"} · 支払元 ${aName(m.account)}`
+            : "支払い方法を設定してください"
+          : k === "charge"
+            ? m
+              ? `チャージ先 ${aName(m.account)} · ${m.mode === "charge" ? "計上あり" : "計上なし"}`
+              : "支払い方法を設定してください"
+            : "収入・振替等は支出集計に含めません。";
+    };
+    form.elements.kind.onchange = refresh;
+    form.elements.method.onchange = refresh;
+    refresh();
+  }
+  $("dlg").showModal();
+}
+function transaction(f, old, kind) {
+  let m = M.method(s, f.method),
+    k = f.kind || kind,
+    mode = old?.method === f.method ? old.mode : m?.mode || "use";
+  return {
+    kind: k,
+    amount: Number(f.amount),
+    note: f.note || "",
+    date: f.date || M.today(),
+    method: ["expense", "charge"].includes(k) ? f.method : "",
+    category: ["expense", "charge"].includes(k) ? f.category : "",
+    from:
+      k === "expense"
+        ? m?.account || ""
+        : ["charge", "transfer", "saving", "settle"].includes(k)
+          ? f.from
+          : "",
+    to:
+      k === "charge"
+        ? m?.account || ""
+        : ["income", "transfer", "saving", "settle"].includes(k)
+          ? f.to
+          : "",
+    mode: mode || "use",
+  };
+}
+$("form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  let f = Object.fromEntries(new FormData(ev.target)),
+    { type, id } = edit;
+  let ok = await mutate((n) => {
+    let arr = {
+        entry: n.entries,
+        account: n.accounts,
+        cat: n.categories,
+        method: n.methods,
+        rule: n.rules,
+      }[type],
+      old = arr?.find((x) => x.id === id),
+      obj;
+    switch (type) {
+      case "entry":
+        obj = {
+          ...transaction(f, old),
+          id: id || M.uid(),
+          ...(old?.ruleId ? { ruleId: old.ruleId } : {}),
+        };
+        if (old?.ruleId && old.date !== obj.date)
+          throw Error("定期記録の日付は変更できません。");
+        M.validate(n, obj);
+        delete n.closed[obj.date];
+        if (old && old.date !== obj.date) delete n.closed[old.date];
+        break;
+      case "account": {
+        let opening = Number(f.opening);
+        if (
+          !f.name.trim() ||
+          !Number.isSafeInteger(opening) ||
+          !f.openingDate ||
+          f.openingDate > M.today() ||
+          (f.type === "card" && opening < 0)
+        )
+          throw Error("口座情報を確認してください。");
+        if (
+          old &&
+          old.type !== f.type &&
+          (n.entries.some((e) => e.from === id || e.to === id) ||
+            n.methods.some((m) => m.account === id))
+        )
+          throw Error("使用済み口座の種別は変更できません。");
+        if (
+          old &&
+          n.entries.some(
+            (e) => (e.from === id || e.to === id) && e.date < f.openingDate,
+          )
+        )
+          throw Error("開始日は既存記録より前にしてください。");
+        if (
+          f.type === "card" &&
+          Number(f.dueOffset) === 0 &&
+          Number(f.dueDay) <= Number(f.closeDay)
+        )
+          throw Error("締め日より後の引落日を指定してください。");
+        obj = {
+          id: id || M.uid(),
+          name: f.name.trim(),
+          type: f.type,
+          opening: f.type === "card" ? -opening : opening,
+          openingDate: f.openingDate,
+          closeDay: Number(f.closeDay),
+          dueDay: Number(f.dueDay),
+          dueOffset: Number(f.dueOffset),
+        };
+        break;
+      }
+      case "cat":
+        if (!f.name.trim()) throw Error("名前を入力してください。");
+        obj = { id: id || M.uid(), name: f.name.trim(), color: f.color };
+        break;
+      case "method":
+        if (!f.name.trim() || !M.get(n, f.account))
+          throw Error("名称と口座を確認してください。");
+        if (f.mode === "charge" && M.get(n, f.account).type !== "wallet")
+          throw Error("チャージ時計上は電子マネー口座を選択してください。");
+        if (
+          old &&
+          old.account !== f.account &&
+          (n.entries.some((e) => e.method === id) ||
+            n.rules.some((r) => r.template.method === id))
+        )
+          throw Error("利用済み支払い方法の口座は変更できません。");
+        obj = {
+          id: id || M.uid(),
+          name: f.name.trim(),
+          account: f.account,
+          mode: f.mode,
+        };
+        break;
+      case "adjust": {
+        let a = M.get(n, id),
+          target = Number(f.target);
+        if (!Number.isSafeInteger(target) || (a.type === "card" && target < 0))
+          throw Error("残高を確認してください。");
+        let delta =
+          (a.type === "card" ? -target : target) - M.balances(n, M.today())[id];
+        if (!delta) throw Error("残高に差額がありません。");
+        let e = {
+          id: M.uid(),
+          kind: "adjust",
+          amount: delta,
+          date: M.today(),
+          to: id,
+          from: "",
+          method: "",
+          category: "",
+          mode: "use",
+          note: f.note,
+        };
+        M.validate(n, e);
+        n.entries.push(e);
+        return;
+      }
+      case "rule": {
+        let x = transaction({ ...f, date: f.start }, old?.template);
+        let day = Number(f.day),
+          first = M.month(f.start, 0, day);
+        if (first < f.start) first = M.month(f.start, 1, day);
+        if (f.end && f.end < first)
+          throw Error("終了日は最初の予定日以降にしてください。");
+        M.validate(n, { ...x, date: first > M.today() ? M.today() : first });
+        if (
+          old &&
+          (old.start !== first || old.day !== day) &&
+          n.entries.some((e) => e.ruleId === id)
+        )
+          throw Error(
+            "作成済みの定期登録は開始日・日付を変更できません。停止して新規登録してください。",
+          );
+        obj = {
+          id: id || M.uid(),
+          start: first,
+          day,
+          end: f.end,
+          active: f.active === "yes",
+          template: x,
+          skip: old?.skip || [],
+        };
+        break;
+      }
+    }
+    if (old) arr[arr.indexOf(old)] = obj;
+    else arr.push(obj);
+    if (type === "rule") M.generate(n);
+  });
+  if (ok) {
+    $("dlg").close();
+    toast("保存しました");
+  }
+};
+$("del").onclick = async () => {
+  let { type, id } = edit;
+  if (!confirm("削除しますか？")) return;
+  let ok = await mutate((n) => {
+    let key = {
+      entry: "entries",
+      account: "accounts",
+      cat: "categories",
+      method: "methods",
+      rule: "rules",
+    }[type];
+    if (
+      type === "account" &&
+      (n.entries.some((e) => e.from === id || e.to === id) ||
+        n.methods.some((m) => m.account === id) ||
+        n.rules.some((r) => r.template.from === id || r.template.to === id))
+    )
+      throw Error("利用中の口座は削除できません。");
+    if (
+      type === "cat" &&
+      (n.entries.some((e) => e.category === id) ||
+        n.rules.some((r) => r.template.category === id))
+    )
+      throw Error("利用中のカテゴリは削除できません。");
+    if (
+      type === "method" &&
+      (n.entries.some((e) => e.method === id) ||
+        n.rules.some((r) => r.template.method === id))
+    )
+      throw Error("利用中の支払い方法は削除できません。");
+    if (type === "entry") {
+      let e = n.entries.find((x) => x.id === id),
+        r = n.rules.find((x) => x.id === e.ruleId);
+      if (r) r.skip = [...new Set([...(r.skip || []), e.date])];
+    }
+    n[key] = n[key].filter((x) => x.id !== id);
+  });
+  if (ok) $("dlg").close();
+};
+$("close").onclick = () => $("dlg").close();
+$("prev").onclick = () => {
+  ref = selected = M.add(period().start, -1);
+  scrollToPeriod = true;
+  render();
+};
+$("next").onclick = () => {
+  ref = selected = period().next;
+  scrollToPeriod = true;
+  render();
+};
+$("todayBtn").onclick = () => {
+  ref = selected = M.today();
+  tab = "calendar";
+  scrollToPeriod = true;
+  render();
+};
+document.addEventListener("change", (e) => {
+  if (e.target.id === "startDay")
+    mutate((n) => (n.startDay = Number(e.target.value)));
+});
+document.addEventListener("click", async (ev) => {
+  let b = ev.target.closest("button");
+  if (!b || b.disabled) return;
+  let d = b.dataset;
+  if (d.tab) {
+    tab = d.tab;
+    scrollToPeriod = true;
+    render();
+    window.scrollTo(0, 0);
+    return;
+  }
+  if (d.day) {
+    selected = d.day;
+    if (selected < period().start || selected > period().end) {
+      ref = selected;
+      scrollToPeriod = true;
+    }
+    render();
+    return;
+  }
+  switch (d.act) {
+    case "entry":
+    case "account":
+    case "cat":
+    case "method":
+    case "rule":
+    case "adjust":
+      openForm(d.act, d.id);
+      break;
+    case "kind":
+      openForm("entry", "", d.id);
+      break;
+    case "closed":
+      mutate((n) => {
+        if (n.closed[selected]) {
+          delete n.closed[selected];
+          delete n.claimed[selected];
+        } else n.closed[selected] = true;
+      });
+      break;
+    case "claim":
+    case "claim-all": {
+      let ds = (d.act === "claim" ? [selected] : M.days(period())).filter(
+        (x) => M.reward(s, x) && !s.claimed[x],
+      );
+      if (!ds.length) break;
+      newGems = ds;
+      tab = "collection";
+      if (await mutate((n) => ds.forEach((x) => (n.claimed[x] = true))))
+        toast("ダイヤを貯金箱に入れました！");
+      else newGems = [];
+      break;
+    }
+    case "period":
+      ref = selected = d.id;
+      render();
+      break;
+    case "mode":
+      mode = d.id;
+      render();
+      break;
+    case "export": {
+      let url = URL.createObjectURL(
+          new Blob([JSON.stringify(s, null, 2)], { type: "application/json" }),
+        ),
+        a = document.createElement("a");
+      a.href = url;
+      a.download = "diamond-diary-" + M.today() + ".json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      break;
+    }
+    case "exit":
+      if (demo) {
+        demo = false;
+        s = M.defaults();
+        gate("Googleログインで自分の家計簿を開きます。");
+      } else if (!busy) await cloud.signOut();
+      break;
+    case "admin":
+      await showAdmin();
+      break;
+  }
+});
+function sample() {
+  let n = M.defaults(),
+    d = M.add(M.today(), -35);
+  n.accounts = [
+    {
+      id: "bank",
+      name: "生活費口座",
+      type: "bank",
+      opening: 150000,
+      openingDate: d,
+    },
+    {
+      id: "save",
+      name: "貯金口座",
+      type: "saving",
+      opening: 1300000,
+      openingDate: d,
+    },
+    {
+      id: "wallet",
+      name: "PayPay",
+      type: "wallet",
+      opening: 0,
+      openingDate: d,
+    },
+    {
+      id: "card",
+      name: "メインカード",
+      type: "card",
+      opening: 0,
+      openingDate: d,
+      closeDay: 15,
+      dueDay: 27,
+    },
+    { id: "cash", name: "現金", type: "cash", opening: 20000, openingDate: d },
+  ];
+  n.methods = [
+    { id: "paypay", name: "PayPay", account: "wallet", mode: "charge" },
+    { id: "credit", name: "クレカ", account: "card", mode: "use" },
+    { id: "cash", name: "現金", account: "cash", mode: "use" },
+  ];
+  let p = M.bounds(M.today(), 16),
+    add = (
+      kind,
+      offset,
+      amount,
+      from,
+      to,
+      method,
+      category,
+      note,
+      mode = "use",
+    ) => {
+      let date = M.add(M.today(), offset);
+      n.entries.push({
+        id: M.uid(),
+        date,
+        kind,
+        amount,
+        from,
+        to,
+        method,
+        category,
+        note,
+        mode,
+      });
+    };
+  add("income", -12, 250000, "", "bank", "", "", "給与");
+  add("saving", -11, 50000, "bank", "save", "", "", "貯金");
+  add(
+    "charge",
+    -9,
+    5000,
+    "bank",
+    "wallet",
+    "paypay",
+    "charge",
+    "PayPayチャージ",
+    "charge",
+  );
+  add("expense", -8, 1540, "wallet", "", "paypay", "food", "ランチ", "charge");
+  add("expense", -6, 23320, "card", "", "credit", "fan", "コンサート");
+  add("expense", -5, 660, "cash", "", "cash", "other", "郵便");
+  add("expense", -2, 2450, "wallet", "", "paypay", "food", "夕食", "charge");
+  n.closed[M.add(M.today(), -1)] = true;
+  for (let e of n.entries.slice(0, 5)) n.claimed[e.date] = true;
+  return n;
+}
+$("demo").onclick = () => {
+  demo = true;
+  s = sample();
+  ref = selected = M.today();
+  tab = "calendar";
+  scrollToPeriod = true;
+  syncText("保存なし");
+  show();
+};
+$("gateOut").onclick = () => cloud?.signOut();
+$("login").onclick = async () => {
+  if (!cloud) {
+    gate(
+      "firebase-config.js にFirebase設定を入力してください。デモは利用できます。",
+    );
+    return;
+  }
+  try {
+    await cloud.login();
+  } catch (e) {
+    gate("ログインできませんでした：" + e.message);
+  }
+};
+async function showAdmin() {
+  if (!cloud?.admin) return;
+  let existing = $("adminPanel");
+  if (existing) {
+    existing.remove();
+    return;
+  }
+  let target = $("gate").classList.contains("hidden")
+    ? $("view")
+    : $("gateAdmin");
+  let box = document.createElement("section");
+  box.className = "card";
+  box.id = "adminPanel";
+  box.innerHTML = '<h2>ユーザー承認管理</h2><p class="muted">読み込み中</p>';
+  target.prepend(box);
+  try {
+    let list = await cloud.listProfiles();
+    box.innerHTML =
+      "<h2>ユーザー承認管理</h2>" +
+      list
+        .map(
+          (p) =>
+            `<div class="entry"><div class="desc"><strong>${esc(p.name || p.email)}</strong><small>${esc(p.email)} · ${esc(p.status)}</small></div><div class="row-actions"><button class="iconbtn" data-uid="${esc(p.id)}" data-status="approved">承認</button><button class="iconbtn danger" data-uid="${esc(p.id)}" data-status="rejected">却下</button></div></div>`,
+        )
+        .join("");
+    if (!list.length)
+      box.innerHTML += '<p class="empty">申請はありません。</p>';
+    box.onclick = async (e) => {
+      let b = e.target.closest("[data-uid]");
+      if (!b) return;
+      if (b.dataset.uid === user.uid && b.dataset.status === "rejected")
+        return toast("自分自身は却下できません");
+      try {
+        await cloud.approve(b.dataset.uid, b.dataset.status);
+        box.remove();
+        await showAdmin();
+        toast("更新しました");
+      } catch (e) {
+        toast(e.message);
+      }
+    };
+  } catch (e) {
+    box.innerHTML = '<p class="notice">' + esc(e.message) + "</p>";
+  }
+}
+(async () => {
+  let cfg = window.DD_FIREBASE_CONFIG;
+  if (!cfg?.apiKey || !cfg?.projectId) {
+    gate("Firebase未設定です。デモで画面・機能を確認できます。");
+    return;
+  }
+  try {
+    let mod = await import("./firebase.mjs");
+    cloud = mod.connect(cfg);
+    cloud.watchAuth(async (u) => {
+      let epoch = ++gateEpoch;
+      unsub?.();
+      profileUnsub?.();
+      unsub = profileUnsub = null;
+      user = u;
+      approved = false;
+      pendingRemote = null;
+      demo = false;
+      s = M.defaults();
+      rev = 0;
+      busy = false;
+      cloud.admin = false;
+      $("gateAdmin").innerHTML = "";
+      if ($("dlg").open) $("dlg").close();
+      if (!u) {
+        gate("Googleログインで自分の家計簿を開きます。");
+        return;
+      }
+      gate("承認状況を確認しています。");
+      try {
+        cloud.admin = await cloud.isAdmin(u.uid);
+        if (epoch !== gateEpoch) return;
+        await cloud.ensureProfile(u);
+        if (epoch !== gateEpoch) return;
+        profileUnsub = cloud.watchProfile(
+          u.uid,
+          async (p) => {
+            if (epoch !== gateEpoch) return;
+            unsub?.();
+            unsub = null;
+            approved = p?.status === "approved";
+            if (!approved) {
+              pendingRemote = null;
+              s = M.defaults();
+              $("view").innerHTML = "";
+              if ($("dlg").open) $("dlg").close();
+              gate(
+                p?.status === "rejected"
+                  ? "利用申請が却下されています。"
+                  : "管理者の承認をお待ちください。",
+              );
+              if (cloud.admin) await showAdmin();
+              return;
+            }
+            gate("家計簿を読み込み中…");
+            unsub = cloud.watchData(
+              u.uid,
+              async (data) => {
+                if (epoch !== gateEpoch || !approved) return;
+                if (busy) {
+                  if (data?.rev) pendingRemote = data;
+                  return;
+                }
+                s = data?.state || M.defaults();
+                rev = data?.rev || 0;
+                let wasHidden = $("app").classList.contains("hidden");
+                if (wasHidden) {
+                  ref = selected = M.today();
+                  tab = "calendar";
+                  scrollToPeriod = true;
+                  show();
+                } else render();
+                syncText("同期済み");
+                let copy = structuredClone(s);
+                if (M.generate(copy)) await mutate((n) => M.generate(n));
+              },
+              (err) => {
+                if (epoch === gateEpoch) {
+                  s = M.defaults();
+                  $("view").innerHTML = "";
+                  gate("家計簿を読み込めません：" + err.message);
+                }
+              },
+            );
+          },
+          (err) => gate("承認情報を読み込めません：" + err.message),
+        );
+      } catch (e) {
+        gate("認証設定を確認してください：" + e.message);
+      }
+    });
+  } catch (e) {
+    gate("Firebaseを読み込めません：" + e.message);
+  }
+})();
