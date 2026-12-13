@@ -328,7 +328,7 @@ function calendar(p, t) {
     future = selected > M.today();
   $("view").innerHTML =
     card(
-      "縦スクロールカレンダー",
+      "カレンダー",
       `<div class="weekdays">${["日", "月", "火", "水", "木", "金", "土"].map((d) => `<span>${d}</span>`).join("")}</div><div id="calScroll" class="calendar-scroll" style="position:relative">${grid}</div><p class="subtle">前後の期間もスクロールできます。矢印でさらに移動。</p>`,
     ) +
     card(
@@ -534,7 +534,8 @@ function mountJar(dates, fresh, periodKey) {
     sensorTimer = 0,
     receivedTilt = false,
     receivedShake = false,
-    requesting = false;
+    requesting = false,
+    quietFrames = 0;
   const motion = {
     raf: 0,
     dispose() {
@@ -577,14 +578,14 @@ function mountJar(dates, fresh, periodKey) {
       b.x = left;
       if (b.vx < 0) {
         b.vx *= -0.34;
-        b.w += b.vy * 0.018;
+        if (Math.abs(b.vx) > 0.25) b.w += b.vy * 0.018;
       }
     }
     if (b.x > right) {
       b.x = right;
       if (b.vx > 0) {
         b.vx *= -0.34;
-        b.w -= b.vy * 0.018;
+        if (Math.abs(b.vx) > 0.25) b.w -= b.vy * 0.018;
       }
     }
     if (b.y < r) {
@@ -594,9 +595,10 @@ function mountJar(dates, fresh, periodKey) {
     if (b.y > H - r) {
       b.y = H - r;
       if (b.vy > 0) {
-        b.vy *= -0.24;
+        const bounce = b.vy;
+        b.vy = bounce > 0.8 ? -bounce * 0.24 : 0;
         b.vx *= 0.78;
-        b.w += b.vx * 0.025;
+        if (bounce > 0.8) b.w += b.vx * 0.025;
       }
     }
   }
@@ -631,14 +633,16 @@ function mountJar(dates, fresh, periodKey) {
           let rv = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
           if (rv < 0) {
             impact = Math.max(impact, -rv);
-            let imp = -rv * 0.61;
+            let imp = -rv * (rv < -0.8 ? 0.61 : 0.5);
             a.vx -= imp * nx;
             a.vy -= imp * ny;
             b.vx += imp * nx;
             b.vy += imp * ny;
             let tangent = (b.vx - a.vx) * -ny + (b.vy - a.vy) * nx;
-            a.w += tangent * 0.012;
-            b.w += tangent * 0.012;
+            if (rv < -0.8) {
+              a.w += tangent * 0.012;
+              b.w += tangent * 0.012;
+            }
           }
         }
       for (const b of bodies) walls(b);
@@ -682,6 +686,7 @@ function mountJar(dates, fresh, periodKey) {
       (!bodies.length && !pending.length)
     )
       return;
+    quietFrames = 0;
     until = Math.max(until, performance.now() + ms);
     if (!motion.raf) {
       previous = 0;
@@ -715,18 +720,37 @@ function mountJar(dates, fresh, periodKey) {
           jerkX +
           (shuffleFrames ? Math.sin(shuffleFrames * 0.21) * 0.34 : 0),
         ay = gy * Math.cos(rad) - gx * Math.sin(rad) + jerkY;
+      // Check visible movement after contact resolution, not the transient
+      // gravity velocity of a gem resting against another gem or a wall.
+      const before = bodies.map((b) => [b.x, b.y, b.a]);
       step(ax, ay, true);
       jerkX *= 0.9;
       jerkY *= 0.9;
       if (shuffleFrames) shuffleFrames--;
+      const calm =
+        !pending.length &&
+        !drag &&
+        !shuffleFrames &&
+        Math.abs(dragAngle) < 0.05 &&
+        Math.abs(dragShift) < 0.05 &&
+        Math.abs(jerkX) < 0.01 &&
+        Math.abs(jerkY) < 0.01;
+      const still =
+        calm &&
+        bodies.every(
+          (b, i) =>
+            Math.hypot(b.x - before[i][0], b.y - before[i][1]) < 0.06 &&
+            Math.abs(b.a - before[i][2]) < 0.0025,
+        );
+      quietFrames = still ? quietFrames + 1 : 0;
     }
     paint();
-    if (now < until || pending.length || drag || shuffleFrames) {
+    if (now < until || quietFrames < 36) {
       motion.raf = requestAnimationFrame(tick);
     } else {
-      dragAngle = dragShift = jerkX = jerkY = 0;
-      settle(100);
-      paint();
+      // Keep the last displayed positions and angles. Never fast-forward
+      // the physics at the end of an animation.
+      for (const b of bodies) b.vx = b.vy = b.w = 0;
       button.textContent = "シャッフル";
       graphic.classList.remove("jar-active");
     }
@@ -812,7 +836,7 @@ function mountJar(dates, fresh, periodKey) {
       "aria-pressed",
       String(jarPrefs.tilt || jarPrefs.shake),
     );
-    sound.textContent = `衝突音 ${jarPrefs.sound ? "ON" : "OFF"}`;
+    sound.textContent = `音 ${jarPrefs.sound ? "ON" : "OFF"}`;
     sound.setAttribute("aria-pressed", String(jarPrefs.sound));
   }
   function watchReadings() {
@@ -978,7 +1002,7 @@ function collection(p) {
   $("view").innerHTML =
     card(
       "コレクション",
-      `<div class="jar"><div class="jar-graphic" id="jarGraphic"><div class="jar-lid"></div><div class="jar-body"><div class="jar-physics" id="jarPhysics">${claimed.map((d) => `<span class="jar-gem" data-gem-date="${d}">${gem(M.reward(s, d), 26)}</span>`).join("")}</div></div></div><button class="secondary shuffle-btn" id="shuffleJar" data-act="shuffle-jar" ${claimed.length ? "" : "disabled"}>シャッフル</button><div class="jar-controls"><button type="button" class="secondary" id="jarSensor" aria-pressed="false">センサー ONにする</button><button type="button" class="secondary" id="jarSound" aria-pressed="false">衝突音 OFF</button></div><p id="jarStatus" class="jar-status" role="status">センサー OFF</p><div class="gem-count">${claimed.length} / ${M.days(p).length} 粒</div><button class="primary" data-act="claim-all" ${available.length ? "" : "disabled"}>${available.length ? `${available.length} 粒を貯金箱に入れる` : "獲得できるダイヤはありません"}</button></div><div class="legend"><span>${gem("rose")}記録日</span><span>${gem("blue")}0円Day</span></div><div class="gem-pool">${claimed.map((d) => `<div class="gem-card">${gem(M.reward(s, d), 29)}<strong>${fmt(d)}</strong>${M.reward(s, d) === "blue" ? "0円Day" : "記録"}</div>`).join("")}</div>`,
+      `<div class="jar"><div class="jar-graphic" id="jarGraphic"><div class="jar-lid"></div><div class="jar-body"><div class="jar-physics" id="jarPhysics">${claimed.map((d) => `<span class="jar-gem" data-gem-date="${d}">${gem(M.reward(s, d), 26)}</span>`).join("")}</div></div></div><button class="secondary shuffle-btn" id="shuffleJar" data-act="shuffle-jar" ${claimed.length ? "" : "disabled"}>シャッフル</button><div class="jar-controls"><button type="button" class="secondary" id="jarSensor" aria-pressed="false">センサー ONにする</button><button type="button" class="secondary" id="jarSound" aria-pressed="false">音 OFF</button></div><p id="jarStatus" class="jar-status" role="status">センサー OFF</p><div class="gem-count">${claimed.length} / ${M.days(p).length} 粒</div><button class="primary" data-act="claim-all" ${available.length ? "" : "disabled"}>${available.length ? `${available.length} 瓶に入れる` : "獲得できるダイヤはありません"}</button></div><div class="legend"><span>${gem("rose")}記録日</span><span>${gem("blue")}0円Day</span></div><div class="gem-pool">${claimed.map((d) => `<div class="gem-card">${gem(M.reward(s, d), 29)}<strong>${fmt(d)}</strong>${M.reward(s, d) === "blue" ? "0円Day" : "記録"}</div>`).join("")}</div>`,
     ) +
     card(
       "過去のコレクション",
