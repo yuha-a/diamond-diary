@@ -37,6 +37,7 @@
     sum = (a, f = (x) => x) => a.reduce((s, x) => s + f(x), 0);
   const defaults = () => ({
     startDay: 16,
+    appearance: { background: "pair", recordGem: "rose", zeroGem: "serenity" },
     categories: [
       { id: "food", name: "食費", color: "#9eb5e1" },
       { id: "fan", name: "推し活", color: "#dca7bd" },
@@ -252,3 +253,210 @@
   };
   if (typeof module !== "undefined") module.exports = g.DD;
 })(globalThis);
+
+/* v1.3: versioned, portable backup. Validation before any write. */
+(function (M) {
+  const gemColors = [
+      "rose",
+      "serenity",
+      "green",
+      "blue",
+      "black",
+      "red",
+      "yellow",
+    ],
+    themes = ["pair", "green", "blue", "black", "red", "yellow"];
+  const appearance = (s) => {
+    const a = s?.appearance || {};
+    return {
+      background: themes.includes(a.background) ? a.background : "pair",
+      recordGem: gemColors.includes(a.recordGem) ? a.recordGem : "rose",
+      zeroGem: gemColors.includes(a.zeroGem) ? a.zeroGem : "serenity",
+    };
+  };
+  const plain = (x) =>
+    !!x &&
+    typeof x === "object" &&
+    !Array.isArray(x) &&
+    Object.getPrototypeOf(x) === Object.prototype;
+  const validDay = (x) =>
+    typeof x === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(x) &&
+    M.key(M.date(x)) === x;
+  const text = (x) => typeof x === "string";
+  const id = (x) =>
+    text(x) &&
+    /^[A-Za-z0-9_-]{1,180}$/.test(x) &&
+    ![
+      "__proto__",
+      "constructor",
+      "prototype",
+      "toString",
+      "valueOf",
+      "hasOwnProperty",
+    ].includes(x);
+  const dayNum = (x) => Number.isInteger(x) && x >= 1 && x <= 31;
+  const amt = (x) => Number.isSafeInteger(x);
+  const mode = (x) => ["use", "charge"].includes(x);
+  function requireOK(test, label) {
+    if (!test) throw Error("バックアップの形式が不正です：" + label);
+  }
+  function validateState(raw) {
+    requireOK(plain(raw), "データ");
+    requireOK(
+      Object.keys(raw).every((k) =>
+        [
+          "startDay",
+          "appearance",
+          "categories",
+          "accounts",
+          "methods",
+          "entries",
+          "rules",
+          "closed",
+          "claimed",
+        ].includes(k),
+      ),
+      "未対応のデータ項目",
+    );
+    let n = structuredClone(raw);
+    requireOK(dayNum(n.startDay), "集計開始日");
+    for (const k of ["categories", "accounts", "methods", "entries", "rules"]) {
+      requireOK(Array.isArray(n[k]), k);
+      let ids = new Set();
+      for (const x of n[k]) {
+        requireOK(plain(x) && id(x.id) && !ids.has(x.id), k + " ID");
+        ids.add(x.id);
+      }
+    }
+    for (const x of n.categories)
+      requireOK(
+        text(x.name) && x.name.trim() && /^#[0-9a-f]{6}$/i.test(x.color),
+        "カテゴリ",
+      );
+    for (const x of n.accounts) {
+      requireOK(
+        text(x.name) &&
+          x.name.trim() &&
+          ["bank", "cash", "wallet", "saving", "card"].includes(x.type) &&
+          amt(x.opening) &&
+          validDay(x.openingDate) &&
+          x.openingDate <= M.today(),
+        "口座",
+      );
+      if (x.type === "card")
+        requireOK(
+          x.opening <= 0 &&
+            dayNum(x.closeDay) &&
+            dayNum(x.dueDay) &&
+            (x.dueOffset === undefined || [0, 1, 2].includes(x.dueOffset)),
+          "カード",
+        );
+    }
+    for (const x of n.methods)
+      requireOK(
+        text(x.name) &&
+          x.name.trim() &&
+          mode(x.mode) &&
+          !!M.get(n, x.account) &&
+          (x.mode !== "charge" || M.get(n, x.account).type === "wallet"),
+        "支払い方法",
+      );
+    function entry(e) {
+      requireOK(
+        plain(e) &&
+          [
+            "expense",
+            "income",
+            "charge",
+            "transfer",
+            "saving",
+            "settle",
+            "adjust",
+          ].includes(e.kind) &&
+          amt(e.amount) &&
+          mode(e.mode) &&
+          validDay(e.date) &&
+          ["from", "to", "method", "category", "note"].every((k) => text(e[k])),
+        "取引",
+      );
+      requireOK(
+        ["from", "to"].every((k) => !e[k] || !!M.get(n, e[k])) &&
+          (!e.method || !!M.method(n, e.method)) &&
+          (!e.category || n.categories.some((c) => c.id === e.category)),
+        "取引の参照先",
+      );
+      if (e.ruleId !== undefined) requireOK(id(e.ruleId), "定期記録ID");
+    }
+    for (const e of n.entries) {
+      entry(e);
+      M.validate(n, e);
+    }
+    for (const r of n.rules) {
+      requireOK(
+        validDay(r.start) &&
+          dayNum(r.day) &&
+          (!r.end || (validDay(r.end) && r.end >= r.start)) &&
+          typeof r.active === "boolean" &&
+          Array.isArray(r.skip) &&
+          r.skip.every(validDay),
+        "定期登録",
+      );
+      entry(r.template);
+      requireOK(
+        ["expense", "income"].includes(r.template.kind) &&
+          r.template.amount > 0,
+        "定期登録種別",
+      );
+      M.validate(n, {
+        ...r.template,
+        date: r.start > M.today() ? M.today() : r.start,
+      });
+    }
+    for (const k of ["closed", "claimed"]) {
+      requireOK(plain(n[k]), k);
+      for (const [d, v] of Object.entries(n[k]))
+        requireOK(validDay(d) && d <= M.today() && v === true, k + " 日付");
+    }
+    if (n.appearance !== undefined) {
+      requireOK(
+        plain(n.appearance) &&
+          themes.includes(n.appearance.background) &&
+          gemColors.includes(n.appearance.recordGem) &&
+          gemColors.includes(n.appearance.zeroGem),
+        "カラー設定",
+      );
+    }
+    n.appearance = appearance(n);
+    requireOK(
+      new TextEncoder().encode(JSON.stringify(n)).length <= 700000,
+      "保存容量（700KB）",
+    );
+    return n;
+  }
+  function makeBackup(state, owner) {
+    return {
+      format: "diamond-diary",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      owner: owner ?? null,
+      state: structuredClone(state),
+    };
+  }
+  function readBackup(raw, owner) {
+    requireOK(plain(raw), "JSON");
+    if (raw.format === "diamond-diary") {
+      requireOK(raw.version === 1, "未対応のバージョン");
+      if (raw.owner !== (owner ?? null))
+        throw Error("別のアカウントまたはデモのバックアップです。");
+      return {
+        state: validateState(raw.state),
+        legacy: false,
+        exportedAt: raw.exportedAt,
+      };
+    }
+    requireOK(!("format" in raw) && !("version" in raw), "ファイル種類");
+    return { state: validateState(raw), legacy: true, exportedAt: null };
+  }
+  Object.assign(M, { appearance, makeBackup, readBackup, validateState });
+})(globalThis.DD);

@@ -42,8 +42,13 @@ const M = DD,
     saving: "貯金口座",
     card: "クレジットカード",
   },
-  gem = (c = "rose", size = 20) =>
-    `<svg width="${size}" height="${size}" viewBox="0 0 40 36" aria-hidden="true"><path d="M10 3H30L38 13L20 34L2 13Z" fill="${c === "blue" ? "#acc5ed" : "#eab4ca"}" stroke="${c === "blue" ? "#819dcb" : "#c789a5"}"/><path d="M2 13L20 34L14 13ZM38 13L20 34L26 13Z" fill="${c === "blue" ? "#83a1d3" : "#d18da9"}"/><path d="M10 3L14 13L20 3L26 13L30 3M2 13H38M14 13L20 34L26 13" fill="none" stroke="white" stroke-width=".8"/></svg>`;
+  gem = (c = "rose", size = 20, choice = null) => {
+    const pal =
+      GEM_PALETTES[
+        choice || M.appearance(s)[c === "blue" ? "zeroGem" : "recordGem"]
+      ];
+    return `<svg width="${size}" height="${size}" viewBox="0 0 40 36" aria-hidden="true"><path d="M10 3H30L38 13L20 34L2 13Z" fill="${pal[0]}" stroke="${pal[1]}"/><path d="M2 13L20 34L14 13ZM38 13L20 34L26 13Z" fill="${pal[2]}"/><path d="M10 3L14 13L20 3L26 13L30 3M2 13H38M14 13L20 34L26 13" fill="none" stroke="white" stroke-width=".8"/>${c === "blue" ? '<path d="M34 1L35.5 5.5L40 7L35.5 8.5L34 13L32.5 8.5L28 7L32.5 5.5Z" fill="white" stroke="#9993ac" stroke-width=".5"/>' : ""}</svg>`;
+  };
 let s = M.defaults(),
   tab = "calendar",
   ref = M.today(),
@@ -63,6 +68,111 @@ let s = M.defaults(),
   gateEpoch = 0,
   pendingRemote = null,
   approved = false;
+const GEM_PALETTES = {
+  rose: ["#eab4ca", "#c789a5", "#d18da9"],
+  serenity: ["#acc5ed", "#819dcb", "#83a1d3"],
+  green: ["#a3dcb5", "#559b70", "#63ad82"],
+  blue: ["#629be8", "#3567b4", "#447ac9"],
+  black: ["#626579", "#272a35", "#333745"],
+  red: ["#ed8995", "#bc475b", "#ce5369"],
+  yellow: ["#f8df80", "#c39a37", "#e3b84c"],
+};
+const GEM_NAMES = {
+  rose: "ローズクォーツ",
+  serenity: "セレニティ",
+  green: "グリーン",
+  blue: "ブルー",
+  black: "ブラック",
+  red: "レッド",
+  yellow: "イエロー",
+};
+const THEME_NAMES = {
+  pair: "ローズクォーツ＆セレニティ",
+  green: "グリーン",
+  blue: "ブルー",
+  black: "ブラック",
+  red: "レッド",
+  yellow: "イエロー",
+};
+function applyAppearance() {
+  document.documentElement.dataset.theme = M.appearance(s).background;
+  document
+    .querySelector("meta[name=theme-color]")
+    ?.setAttribute(
+      "content",
+      getComputedStyle(document.documentElement)
+        .getPropertyValue("--bg")
+        .trim(),
+    );
+}
+function appearanceCard() {
+  const a = M.appearance(s),
+    choices = (key, names) =>
+      Object.entries(names)
+        .map(([v, n]) => opt(v, n, a[key]))
+        .join("");
+  return card(
+    "カラー設定",
+    `<div class="color-settings">${field("通常の記録日ダイヤ", `<div class="color-picker">${gem("rose", 34)}<select id="recordGem">${choices("recordGem", GEM_NAMES)}</select></div>`)}${field("0円Dayダイヤ", `<div class="color-picker">${gem("blue", 34)}<select id="zeroGem">${choices("zeroGem", GEM_NAMES)}</select></div>`)}${field("背景・アプリテーマ", `<select id="background">${choices("background", THEME_NAMES)}</select>`)}<p class="subtle">色は過去のダイヤにも反映されます。0円Dayには小さな星が付きます。</p></div>`,
+  );
+}
+function backupDownload() {
+  const data = M.makeBackup(s, demo ? null : user?.uid);
+  const url = URL.createObjectURL(
+      new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+    ),
+    a = document.createElement("a");
+  a.href = url;
+  a.download = `diamond-diary-${M.today()}-${new Date().toISOString().slice(11, 19).replaceAll(":", "")}.json`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+async function previewRestore(file) {
+  if (!file || busy || (!demo && !approved)) return;
+  let epoch = gateEpoch,
+    revision = rev,
+    original = s;
+  try {
+    if (file.size > 5000000) throw Error("ファイルが大きすぎます（5MBまで）。");
+    const b = M.readBackup(
+      JSON.parse(await file.text()),
+      demo ? null : user?.uid,
+    );
+    if (epoch !== gateEpoch || s !== original || tab !== "settings") return;
+    const target = $("restorePreview");
+    if (!target) return;
+    target.innerHTML = `<div class="restore-panel"><strong>復元する内容</strong><p>記録 ${b.state.entries.length} 件・口座 ${b.state.accounts.length} 件・ダイヤ ${Object.keys(b.state.claimed).length} 粒</p><p>現在の家計簿をすべて置き換えます。追加・結合ではありません。</p>${b.legacy ? "<p>旧形式のJSONです。所有者を確認できないため、自分のファイルか確認してください。</p>" : ""}<label class="restore-check"><input type="checkbox" id="restoreAck"> 現在のデータをバックアップし、上書きに同意します</label><div class="actions"><button type="button" class="secondary" id="restoreCancel">キャンセル</button><button type="button" class="primary danger" id="restoreDo" disabled>復元する</button></div></div>`;
+    const ack = $("restoreAck"),
+      go = $("restoreDo");
+    ack.onchange = () => (go.disabled = !ack.checked);
+    $("restoreCancel").onclick = () => (target.innerHTML = "");
+    go.onclick = async () => {
+      if (
+        !ack.checked ||
+        busy ||
+        epoch !== gateEpoch ||
+        revision !== rev ||
+        s !== original
+      )
+        return toast("データが更新されました。ファイルを再選択してください。");
+      if (!confirm("現在の家計簿をバックアップの内容で上書きしますか？"))
+        return;
+      go.disabled = true;
+      const ok = await mutate((n) => {
+        for (const k of Object.keys(n)) delete n[k];
+        Object.assign(n, structuredClone(b.state));
+      });
+      if (ok) toast("バックアップを復元しました。");
+      else go.disabled = false;
+    };
+  } catch (e) {
+    toast(
+      e instanceof SyntaxError ? "JSONファイルを読み込めません。" : e.message,
+    );
+  }
+}
 const period = () => M.bounds(ref, s.startDay),
   aName = (id) => M.get(s, id)?.name || "—",
   cName = (id) => s.categories.find((c) => c.id === id)?.name || "—",
@@ -77,6 +187,7 @@ function toast(msg) {
   timer = setTimeout(() => $("toast").classList.add("hidden"), 3500);
 }
 function gate(msg) {
+  document.documentElement.dataset.theme = "pair";
   stopJar();
   $("gate").classList.remove("hidden");
   $("app").classList.add("hidden");
@@ -146,6 +257,7 @@ async function mutate(fn) {
   }
 }
 function render() {
+  applyAppearance();
   stopJar();
   let p = period(),
     t = M.totals(s, p),
@@ -899,6 +1011,7 @@ function collection(p) {
 }
 function settings() {
   $("view").innerHTML =
+    appearanceCard() +
     card(
       "集計期間",
       `<div class="settings-row"><div class="grow">毎月の開始日</div><select id="startDay">${Array.from({ length: 31 }, (_, i) => opt(i + 1, i + 1 + "日", s.startDay)).join("")}</select></div><p class="subtle">変更すると過去の期間・コレクションの区切りも再集計します。</p>`,
@@ -936,7 +1049,7 @@ function settings() {
     ) +
     card(
       "アカウントとデータ",
-      `<p class="muted">${demo ? "デモの変更は保存されません。" : "Google認証・ユーザー別クラウド保存"}</p><div class="actions">${btn("export", "JSON出力")}${btn("exit", demo ? "デモ終了" : "ログアウト")}</div>${!demo && cloud?.admin ? btn("admin", "承認管理", "", "primary") : ""}`,
+      `<p class="muted">${demo ? "デモの変更は保存されません。" : "Google認証・ユーザー別クラウド保存"}</p><div class="actions">${btn("export", "バックアップ保存")}</div><p class="subtle">家計簿・資産・定期登録・ダイヤ・色設定をJSONに保存します。個人の金銭情報を含むため安全な場所に保管してください。</p><div class="field" style="margin-top:12px"><label for="restoreFile">バックアップから復元（JSON）</label><input id="restoreFile" type="file" accept=".json,application/json"></div><div id="restorePreview"></div><div class="actions">${btn("exit", demo ? "デモ終了" : "ログアウト")}</div>${!demo && cloud?.admin ? btn("admin", "承認管理", "", "primary") : ""}`,
     );
 }
 function openForm(type, id = "", kind = "expense") {
@@ -1387,6 +1500,19 @@ $("todayBtn").onclick = () => {
 document.addEventListener("change", (e) => {
   if (e.target.id === "startDay")
     mutate((n) => (n.startDay = Number(e.target.value)));
+  if (["background", "recordGem", "zeroGem"].includes(e.target.id)) {
+    const key = e.target.id,
+      value = e.target.value;
+    mutate((n) => {
+      n.appearance = { ...M.appearance(n), [key]: value };
+    });
+  }
+  if (e.target.id === "restoreFile") {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if ($("restorePreview")) $("restorePreview").innerHTML = "";
+    previewRestore(f);
+  }
 });
 document.addEventListener("click", async (ev) => {
   let b = ev.target.closest("button");
@@ -1452,17 +1578,9 @@ document.addEventListener("click", async (ev) => {
       mode = d.id;
       render();
       break;
-    case "export": {
-      let url = URL.createObjectURL(
-          new Blob([JSON.stringify(s, null, 2)], { type: "application/json" }),
-        ),
-        a = document.createElement("a");
-      a.href = url;
-      a.download = "diamond-diary-" + M.today() + ".json";
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    case "export":
+      backupDownload();
       break;
-    }
     case "exit":
       if (demo) {
         demo = false;
