@@ -448,7 +448,7 @@
     if (raw.format === "diamond-diary") {
       requireOK(raw.version === 1, "未対応のバージョン");
       if (raw.owner !== (owner ?? null))
-        throw Error("別のアカウントまたはデモのバックアップです。");
+        throw Error("このアカウントのバックアップではありません。");
       return {
         state: validateState(raw.state),
         legacy: false,

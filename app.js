@@ -54,7 +54,6 @@ let s = M.defaults(),
   ref = M.today(),
   selected = ref,
   mode = "counted",
-  demo = false,
   cloud = null,
   user = null,
   rev = 0,
@@ -114,7 +113,8 @@ function appearanceCard() {
   );
 }
 function backupDownload() {
-  const data = M.makeBackup(s, demo ? null : user?.uid);
+  if (!user?.uid || !approved) return;
+  const data = M.makeBackup(s, user?.uid);
   const url = URL.createObjectURL(
       new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
     ),
@@ -127,16 +127,13 @@ function backupDownload() {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 async function previewRestore(file) {
-  if (!file || busy || (!demo && !approved)) return;
+  if (!file || busy || !user?.uid || !approved) return;
   let epoch = gateEpoch,
     revision = rev,
     original = s;
   try {
     if (file.size > 5000000) throw Error("ファイルが大きすぎます（5MBまで）。");
-    const b = M.readBackup(
-      JSON.parse(await file.text()),
-      demo ? null : user?.uid,
-    );
+    const b = M.readBackup(JSON.parse(await file.text()), user?.uid);
     if (epoch !== gateEpoch || s !== original || tab !== "settings") return;
     const target = $("restorePreview");
     if (!target) return;
@@ -192,36 +189,26 @@ function gate(msg) {
   $("gateMsg").textContent = msg;
   $("gateOut").classList.toggle("hidden", !user);
   $("login").classList.toggle("hidden", !!user);
-  $("demo").classList.toggle("hidden", !!user);
 }
 function show() {
   $("gate").classList.add("hidden");
   $("app").classList.remove("hidden");
   $("navWrap").classList.remove("hidden");
-  $("userLabel").textContent = demo
-    ? "デモモード"
-    : user?.displayName || "家計簿";
-  $("demoBanner").innerHTML = demo
-    ? '<div class="demo">サンプルデータ・保存なし ' +
-      btn("exit", "デモ終了") +
-      "</div>"
-    : "";
+  $("userLabel").textContent = user?.displayName || "家計簿";
   render();
 }
 function syncText(t) {
   $("sync").textContent = t;
 }
 async function mutate(fn) {
-  if (busy) return false;
+  if (busy || !cloud || !user?.uid || !approved) return false;
   busy = true;
   let next = structuredClone(s);
   try {
     fn(next);
     for (let d of Object.keys(next.claimed))
       if (!M.reward(next, d)) delete next.claimed[d];
-    if (demo) {
-      s = next;
-    } else {
+    {
       let epoch = gateEpoch,
         uid = user?.uid;
       if (!cloud || !uid || !approved)
@@ -237,7 +224,7 @@ async function mutate(fn) {
     return true;
   } catch (e) {
     toast(e.message || "保存に失敗しました");
-    syncText(demo ? "保存なし" : "保存できませんでした");
+    syncText("保存できませんでした");
     return false;
   } finally {
     busy = false;
@@ -1046,7 +1033,7 @@ function settings() {
     ) +
     card(
       "アカウントとデータ",
-      `<p class="muted">${demo ? "デモの変更は保存されません。" : "Google認証・ユーザー別クラウド保存"}</p><div class="actions">${btn("export", "バックアップ保存")}</div><p class="subtle">家計簿・資産・定期登録・ダイヤ・色設定をJSONに保存します。個人の金銭情報を含むため安全な場所に保管してください。</p><div class="field" style="margin-top:12px"><label for="restoreFile">バックアップから復元（JSON）</label><input id="restoreFile" type="file" accept=".json,application/json"></div><div id="restorePreview"></div><div class="actions">${btn("exit", demo ? "デモ終了" : "ログアウト")}</div>${!demo && cloud?.admin ? btn("admin", "承認管理", "", "primary") : ""}`,
+      `<p class="muted">Google認証・ユーザー別クラウド保存</p><div class="actions">${btn("export", "バックアップ保存")}</div><p class="subtle">家計簿・資産・定期登録・ダイヤ・色設定をJSONに保存します。個人の金銭情報を含むため安全な場所に保管してください。</p><div class="field" style="margin-top:12px"><label for="restoreFile">バックアップから復元（JSON）</label><input id="restoreFile" type="file" accept=".json,application/json"></div><div id="restorePreview"></div><div class="actions">${btn("exit", "ログアウト")}</div>${cloud?.admin ? btn("admin", "承認管理", "", "primary") : ""}`,
     );
 }
 function openForm(type, id = "", kind = "expense") {
@@ -1515,6 +1502,7 @@ document.addEventListener("click", async (ev) => {
   let b = ev.target.closest("button");
   if (!b || b.disabled) return;
   let d = b.dataset;
+  if (!approved || !user?.uid || $("app").classList.contains("hidden")) return;
   if (d.tab) {
     tab = d.tab;
     scrollToPeriod = true;
@@ -1579,120 +1567,17 @@ document.addEventListener("click", async (ev) => {
       backupDownload();
       break;
     case "exit":
-      if (demo) {
-        demo = false;
-        s = M.defaults();
-        gate("Googleログインで自分の家計簿を開きます。");
-      } else if (!busy) await cloud.signOut();
+      if (!busy && cloud) await cloud.signOut();
       break;
     case "admin":
       await showAdmin();
       break;
   }
 });
-function sample() {
-  let n = M.defaults(),
-    d = M.add(M.today(), -35);
-  n.accounts = [
-    {
-      id: "bank",
-      name: "生活費口座",
-      type: "bank",
-      opening: 150000,
-      openingDate: d,
-    },
-    {
-      id: "save",
-      name: "貯金口座",
-      type: "saving",
-      opening: 1300000,
-      openingDate: d,
-    },
-    {
-      id: "wallet",
-      name: "PayPay",
-      type: "wallet",
-      opening: 0,
-      openingDate: d,
-    },
-    {
-      id: "card",
-      name: "メインカード",
-      type: "card",
-      opening: 0,
-      openingDate: d,
-      closeDay: 15,
-      dueDay: 27,
-    },
-    { id: "cash", name: "現金", type: "cash", opening: 20000, openingDate: d },
-  ];
-  n.methods = [
-    { id: "paypay", name: "PayPay", account: "wallet", mode: "charge" },
-    { id: "credit", name: "クレカ", account: "card", mode: "use" },
-    { id: "cash", name: "現金", account: "cash", mode: "use" },
-  ];
-  let p = M.bounds(M.today(), 16),
-    add = (
-      kind,
-      offset,
-      amount,
-      from,
-      to,
-      method,
-      category,
-      note,
-      mode = "use",
-    ) => {
-      let date = M.add(M.today(), offset);
-      n.entries.push({
-        id: M.uid(),
-        date,
-        kind,
-        amount,
-        from,
-        to,
-        method,
-        category,
-        note,
-        mode,
-      });
-    };
-  add("income", -12, 250000, "", "bank", "", "", "給与");
-  add("saving", -11, 50000, "bank", "save", "", "", "貯金");
-  add(
-    "charge",
-    -9,
-    5000,
-    "bank",
-    "wallet",
-    "paypay",
-    "charge",
-    "PayPayチャージ",
-    "charge",
-  );
-  add("expense", -8, 1540, "wallet", "", "paypay", "food", "ランチ", "charge");
-  add("expense", -6, 23320, "card", "", "credit", "fan", "コンサート");
-  add("expense", -5, 660, "cash", "", "cash", "other", "郵便");
-  add("expense", -2, 2450, "wallet", "", "paypay", "food", "夕食", "charge");
-  n.closed[M.add(M.today(), -1)] = true;
-  for (let e of n.entries.slice(0, 5)) n.claimed[e.date] = true;
-  return n;
-}
-$("demo").onclick = () => {
-  demo = true;
-  s = sample();
-  ref = selected = M.today();
-  tab = "calendar";
-  scrollToPeriod = true;
-  syncText("保存なし");
-  show();
-};
 $("gateOut").onclick = () => cloud?.signOut();
 $("login").onclick = async () => {
   if (!cloud) {
-    gate(
-      "firebase-config.js にFirebase設定を入力してください。デモは利用できます。",
-    );
+    gate("firebase-config.js のFirebase設定を確認してください。");
     return;
   }
   try {
@@ -1749,7 +1634,7 @@ async function showAdmin() {
 (async () => {
   let cfg = window.DD_FIREBASE_CONFIG;
   if (!cfg?.apiKey || !cfg?.projectId) {
-    gate("Firebase未設定です。デモで画面・機能を確認できます。");
+    gate("Firebase未設定です。管理者にお問い合わせください。");
     return;
   }
   try {
@@ -1763,7 +1648,6 @@ async function showAdmin() {
       user = u;
       approved = false;
       pendingRemote = null;
-      demo = false;
       s = M.defaults();
       rev = 0;
       busy = false;

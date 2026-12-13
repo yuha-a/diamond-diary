@@ -177,25 +177,6 @@ header {
 .section-title h2 {
   font-size: 16px;
 }
-.demo {
-  background: #fff9ed;
-  border: 1px solid #f0dfc4;
-  padding: 9px 12px;
-  border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 12px;
-  font-size: 12px;
-}
-.demo button {
-  background: white;
-  border: 1px solid #eddfd2;
-  border-radius: 8px;
-  padding: 5px 8px;
-  white-space: nowrap;
-}
 .week,
 .weekdays {
   display: grid;
@@ -1283,15 +1264,6 @@ input[type="file"] {
 }
 :root[data-theme="black"] .metric span {
   color: var(--muted);
-}
-:root[data-theme="black"] .demo {
-  background: #393128;
-  color: #f8e9ce;
-  border-color: #6a5741;
-}
-:root[data-theme="black"] .demo button {
-  background: var(--surface);
-  border-color: var(--line);
 }
 :root[data-theme="black"] .danger {
   color: #f3aab7;
