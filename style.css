@@ -803,3 +803,229 @@ button:disabled {
     animation: none;
   }
 }
+/* v1.1: irregular, animated gem pile (fixed internal physics coordinates). */
+.jar-graphic {
+  width: 220px;
+  height: 200px;
+  transform-origin: 50% 85%;
+}
+.jar-body {
+  display: block;
+  padding: 0;
+  isolation: isolate;
+}
+.jar-physics {
+  position: absolute;
+  width: 174px;
+  height: 169px;
+  left: 50%;
+  bottom: 5px;
+  transform: translateX(-50%);
+  overflow: visible;
+}
+.jar-gem {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  visibility: hidden;
+  will-change: transform;
+  filter: drop-shadow(0 1px 1px #73678d38);
+}
+.jar-body .jar-gem svg {
+  width: 26px;
+  height: 26px;
+  transform: none;
+}
+.jar-body::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(
+    110deg,
+    #ffffff33 0%,
+    transparent 24%,
+    transparent 78%,
+    #ffffff40 100%
+  );
+}
+.jar-lid {
+  z-index: 2;
+}
+.shuffle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 145px;
+  color: #655477;
+  font-weight: 650;
+}
+.shuffle-btn::before {
+  content: "↻";
+  font-size: 19px;
+  line-height: 1;
+}
+.jar-shaking {
+  animation: jarShake 0.68s ease-in-out both;
+}
+@keyframes jarShake {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  15% {
+    transform: rotate(-12deg) translateX(-4px);
+  }
+  35% {
+    transform: rotate(11deg) translateX(4px);
+  }
+  55% {
+    transform: rotate(-9deg);
+  }
+  75% {
+    transform: rotate(6deg);
+  }
+  90% {
+    transform: rotate(-2deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .jar-shaking {
+    animation: none;
+  }
+  .jar-gem {
+    will-change: auto;
+  }
+}
+
+/* v1.2: grab interactions and subtle asynchronous facet glints. */
+.jar-graphic {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+  isolation: isolate;
+}
+.jar-graphic.jar-active {
+  cursor: grabbing;
+}
+.jar-graphic .jar-gem {
+  pointer-events: none;
+}
+.jar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  justify-content: center;
+}
+.jar-controls button {
+  font-size: 12px;
+  min-height: 38px;
+  padding: 7px 12px;
+}
+.jar-controls button[aria-pressed="true"] {
+  background: #e0e8f9;
+  border-color: #aabce0;
+  color: #4e6898;
+}
+.jar-status {
+  font-size: 11px;
+  color: #655b77;
+  max-width: 290px;
+  line-height: 1.5;
+  margin: 0;
+}
+.jar-gem::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  pointer-events: none;
+  clip-path: polygon(25% 8%, 75% 8%, 95% 36%, 50% 94%, 5% 36%);
+  background: linear-gradient(
+    115deg,
+    transparent 25%,
+    #ffffffc9 46%,
+    #fff 50%,
+    #ffffff65 55%,
+    transparent 72%
+  );
+  background-size: 300% 100%;
+  background-position: 130% 0;
+  opacity: 0;
+  animation: facet-glint var(--spark-duration, 5s) var(--spark-delay, 0s)
+    infinite linear;
+}
+.jar-gem::before {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  top: 3px;
+  right: 3px;
+  width: 10px;
+  height: 10px;
+  background: #fff;
+  clip-path: polygon(
+    50% 0,
+    61% 39%,
+    100% 50%,
+    61% 61%,
+    50% 100%,
+    39% 61%,
+    0 50%,
+    39% 39%
+  );
+  filter: drop-shadow(0 0 2px #fff);
+  opacity: 0;
+  animation: facet-star var(--spark-duration, 5s) var(--spark-delay, 0s)
+    infinite linear;
+}
+@keyframes facet-glint {
+  0%,
+  70% {
+    opacity: 0;
+    background-position: 130% 0;
+  }
+  74% {
+    opacity: 0.8;
+  }
+  84% {
+    opacity: 0.8;
+    background-position: -30% 0;
+  }
+  88%,
+  100% {
+    opacity: 0;
+    background-position: -30% 0;
+  }
+}
+@keyframes facet-star {
+  0%,
+  73%,
+  89%,
+  100% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  80% {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .jar-gem::before,
+  .jar-gem::after {
+    animation: none;
+    opacity: 0;
+  }
+  .jar-graphic {
+    touch-action: pan-y;
+    cursor: default;
+  }
+}

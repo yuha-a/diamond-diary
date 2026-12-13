@@ -77,6 +77,7 @@ function toast(msg) {
   timer = setTimeout(() => $("toast").classList.add("hidden"), 3500);
 }
 function gate(msg) {
+  stopJar();
   $("gate").classList.remove("hidden");
   $("app").classList.add("hidden");
   $("navWrap").classList.add("hidden");
@@ -145,6 +146,7 @@ async function mutate(fn) {
   }
 }
 function render() {
+  stopJar();
   let p = period(),
     t = M.totals(s, p),
     bal = M.balances(s, M.today()),
@@ -329,6 +331,540 @@ function assets() {
       `<div class="actions">${btn("kind", "振替", "transfer")}${btn("kind", "貯金", "saving")}${btn("kind", "カード引落", "settle")}</div><p class="subtle">振替・貯金・カード引落は支出に二重計上しません。カード引落は手動記録です。</p>`,
     );
 }
+
+/* v1.2: display-only interactive jar. No changes to financial or reward data. */
+let jarMotion = null;
+const jarPrefs = {
+  sound: false,
+  tilt: false,
+  shake: false,
+  audio: null,
+  lastChime: 0,
+};
+function stopJar() {
+  if (jarMotion) {
+    jarMotion.dispose();
+    jarMotion = null;
+  }
+}
+function jarAudioReady() {
+  try {
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (!Audio) return false;
+    const ctx = jarPrefs.audio || (jarPrefs.audio = new Audio());
+    if (ctx.state === "suspended" || ctx.state === "interrupted")
+      ctx.resume().catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+function jarChime(strength) {
+  const ctx = jarPrefs.audio;
+  if (!jarPrefs.sound || !ctx || ctx.state !== "running" || document.hidden)
+    return;
+  const now = ctx.currentTime;
+  if (now - jarPrefs.lastChime < 0.085) return;
+  jarPrefs.lastChime = now;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(
+    Math.min(0.055, 0.008 + strength * 0.006),
+    now + 0.005,
+  );
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+  gain.connect(ctx.destination);
+  const f = 1400 + Math.random() * 1100;
+  for (const [ratio, vol] of [
+    [1, 0.8],
+    [1.61, 0.25],
+  ]) {
+    const o = ctx.createOscillator(),
+      g = ctx.createGain();
+    o.type = "sine";
+    o.frequency.value = f * ratio;
+    g.gain.value = vol;
+    o.connect(g);
+    g.connect(gain);
+    o.start(now);
+    o.stop(now + 0.14);
+    o.onended = () => {
+      o.disconnect();
+      g.disconnect();
+    };
+  }
+}
+function mountJar(dates, fresh, periodKey) {
+  stopJar();
+  const layer = $("jarPhysics"),
+    graphic = $("jarGraphic"),
+    button = $("shuffleJar"),
+    sensor = $("jarSensor"),
+    sound = $("jarSound"),
+    status = $("jarStatus");
+  if (!layer || !button) return;
+  const W = 174,
+    H = 169,
+    R = 11,
+    PI = Math.PI,
+    reduced = matchMedia("(prefers-reduced-motion: reduce)").matches,
+    clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  let seed = 2166136261;
+  for (const ch of periodKey + dates.join(","))
+    seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619);
+  let rng = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const bodies = [],
+    pending = [],
+    events = new AbortController(),
+    on = (target, type, fn, opts = {}) =>
+      target.addEventListener(type, fn, { ...opts, signal: events.signal });
+  let frame = 0,
+    previous = 0,
+    acc = 0,
+    until = 0,
+    shuffleFrames = 0,
+    drag = null,
+    dragAngle = 0,
+    dragShift = 0,
+    jerkX = 0,
+    jerkY = 0,
+    gx = 0,
+    gy = 0.22,
+    lastShake = -Infinity,
+    lastAccel = null,
+    sensorTimer = 0,
+    receivedTilt = false,
+    receivedShake = false,
+    requesting = false;
+  const motion = {
+    raf: 0,
+    dispose() {
+      cancelAnimationFrame(motion.raf);
+      clearTimeout(sensorTimer);
+      events.abort();
+      graphic.classList.remove("jar-active");
+      if (jarPrefs.audio?.state === "running")
+        jarPrefs.audio.suspend().catch(() => {});
+    },
+  };
+  jarMotion = motion;
+  function body(d) {
+    let el = layer.querySelector(`[data-gem-date="${d}"]`);
+    el.style.setProperty("--spark-delay", `${-rng() * 7}s`);
+    el.style.setProperty("--spark-duration", `${3 + rng() * 5}s`);
+    return {
+      el,
+      x: R + 4 + rng() * (W - 2 * R - 8),
+      y: R + 2,
+      vx: (rng() - 0.5) * 2,
+      vy: 0,
+      a: (rng() - 0.5) * PI * 2,
+      w: (rng() - 0.5) * 0.12,
+      r: R + (rng() - 0.5) * 1.4,
+    };
+  }
+  function walls(b) {
+    let r = b.r,
+      left = r + 1,
+      right = W - r - 1;
+    const depth = Math.max(0, b.y - (H - 29)),
+      inset =
+        depth > 0
+          ? Math.max(0, 29 - Math.sqrt(Math.max(0, 29 * 29 - depth * depth)))
+          : 0;
+    left += inset;
+    right -= inset;
+    if (b.x < left) {
+      b.x = left;
+      if (b.vx < 0) {
+        b.vx *= -0.34;
+        b.w += b.vy * 0.018;
+      }
+    }
+    if (b.x > right) {
+      b.x = right;
+      if (b.vx > 0) {
+        b.vx *= -0.34;
+        b.w -= b.vy * 0.018;
+      }
+    }
+    if (b.y < r) {
+      b.y = r;
+      if (b.vy < 0) b.vy *= -0.3;
+    }
+    if (b.y > H - r) {
+      b.y = H - r;
+      if (b.vy > 0) {
+        b.vy *= -0.24;
+        b.vx *= 0.78;
+        b.w += b.vx * 0.025;
+      }
+    }
+  }
+  function step(ax = 0, ay = 0.22, audible = false) {
+    let impact = 0;
+    for (const b of bodies) {
+      b.vx = clamp((b.vx + ax) * 0.987, -12, 12);
+      b.vy = clamp((b.vy + ay) * 0.995, -12, 12);
+      b.x += b.vx;
+      b.y += b.vy;
+      b.a += b.w;
+      b.w *= 0.977;
+      walls(b);
+    }
+    for (let k = 0; k < 5; k++) {
+      for (let i = 0; i < bodies.length; i++)
+        for (let j = i + 1; j < bodies.length; j++) {
+          let a = bodies[i],
+            b = bodies[j],
+            dx = b.x - a.x,
+            dy = b.y - a.y,
+            dist = Math.hypot(dx, dy),
+            min = a.r + b.r;
+          if (dist >= min) continue;
+          let nx = dist > 1e-5 ? dx / dist : 1,
+            ny = dist > 1e-5 ? dy / dist : 0,
+            over = (min - dist) * 0.5;
+          a.x -= nx * over;
+          a.y -= ny * over;
+          b.x += nx * over;
+          b.y += ny * over;
+          let rv = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+          if (rv < 0) {
+            impact = Math.max(impact, -rv);
+            let imp = -rv * 0.61;
+            a.vx -= imp * nx;
+            a.vy -= imp * ny;
+            b.vx += imp * nx;
+            b.vy += imp * ny;
+            let tangent = (b.vx - a.vx) * -ny + (b.vy - a.vy) * nx;
+            a.w += tangent * 0.012;
+            b.w += tangent * 0.012;
+          }
+        }
+      for (const b of bodies) walls(b);
+    }
+    if (audible && impact > 1.7) jarChime(impact);
+  }
+  function paint() {
+    for (const b of bodies) {
+      b.el.style.visibility = "visible";
+      b.el.style.transform = `translate3d(${b.x - 13}px,${b.y - 13}px,0) rotate(${b.a}rad)`;
+    }
+    let wobble = shuffleFrames
+      ? Math.sin(shuffleFrames * 0.24) * Math.min(12, shuffleFrames * 0.18)
+      : 0;
+    graphic.style.transform = reduced
+      ? "none"
+      : `translateX(${dragShift}px) rotate(${dragAngle + wobble}deg)`;
+  }
+  function settle(n, ax = gx, ay = gy) {
+    for (let i = 0; i < n; i++) step(ax, ay);
+    for (const b of bodies) {
+      b.vx = 0;
+      b.vy = 0;
+      b.w = 0;
+    }
+  }
+  for (const d of dates) {
+    let b = body(d);
+    if (!reduced && fresh.includes(d)) pending.push(b);
+    else {
+      bodies.push(b);
+      for (let i = 0; i < 80; i++) step();
+    }
+  }
+  settle(150);
+  paint();
+  function wake(ms = 1600) {
+    if (
+      jarMotion !== motion ||
+      !layer.isConnected ||
+      (!bodies.length && !pending.length)
+    )
+      return;
+    until = Math.max(until, performance.now() + ms);
+    if (!motion.raf) {
+      previous = 0;
+      acc = 0;
+      motion.raf = requestAnimationFrame(tick);
+    }
+  }
+  function tick(now) {
+    if (jarMotion !== motion || !layer.isConnected) return;
+    motion.raf = 0;
+    if (document.hidden) {
+      previous = 0;
+      acc = 0;
+      return;
+    }
+    if (!previous) previous = now;
+    acc += Math.min(50, now - previous);
+    previous = now;
+    while (acc >= 1000 / 120) {
+      acc -= 1000 / 120;
+      frame++;
+      if (pending.length && frame % 20 === 1) bodies.push(pending.shift());
+      if (!drag) {
+        dragAngle *= 0.94;
+        dragShift *= 0.94;
+      }
+      const rad = (dragAngle * PI) / 180,
+        ax =
+          gx * Math.cos(rad) +
+          gy * Math.sin(rad) +
+          jerkX +
+          (shuffleFrames ? Math.sin(shuffleFrames * 0.21) * 0.34 : 0),
+        ay = gy * Math.cos(rad) - gx * Math.sin(rad) + jerkY;
+      step(ax, ay, true);
+      jerkX *= 0.9;
+      jerkY *= 0.9;
+      if (shuffleFrames) shuffleFrames--;
+    }
+    paint();
+    if (now < until || pending.length || drag || shuffleFrames) {
+      motion.raf = requestAnimationFrame(tick);
+    } else {
+      dragAngle = dragShift = jerkX = jerkY = 0;
+      settle(100);
+      paint();
+      button.textContent = "シャッフル";
+      graphic.classList.remove("jar-active");
+    }
+  }
+  motion.shuffle = () => {
+    if (!bodies.length && !pending.length) return;
+    if (jarPrefs.sound) jarAudioReady();
+    while (pending.length) bodies.push(pending.shift());
+    seed = (Math.random() * 4294967296) >>> 0;
+    for (const b of bodies) {
+      b.vx = (rng() - 0.5) * 11;
+      b.vy = -5 - rng() * 9;
+      b.w = (rng() - 0.5) * 0.45;
+    }
+    if (reduced) {
+      for (const b of bodies) {
+        b.x = R + rng() * (W - 2 * R);
+        b.y = R + rng() * (H - 2 * R);
+        b.a = rng() * PI * 2;
+      }
+      settle(300);
+      paint();
+      return;
+    }
+    shuffleFrames = 82;
+    graphic.classList.add("jar-active");
+    button.textContent = "もう一度シャッフル";
+    wake(2900);
+  };
+  // Pointer capture works with touch, pen and mouse; scrolling remains available outside the jar.
+  on(graphic, "pointerdown", (e) => {
+    if (!e.isPrimary || e.button !== 0 || (!bodies.length && !pending.length))
+      return;
+    if (jarPrefs.sound) jarAudioReady();
+    if (reduced) return;
+    drag = {
+      id: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      sx: e.clientX,
+      sy: e.clientY,
+      t: performance.now(),
+    };
+    graphic.setPointerCapture(e.pointerId);
+    graphic.classList.add("jar-active");
+    wake();
+  });
+  on(graphic, "pointermove", (e) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const now = performance.now(),
+      dx = e.clientX - drag.x,
+      dy = e.clientY - drag.y,
+      dt = Math.max(8, now - drag.t);
+    dragAngle = clamp((e.clientX - drag.sx) * 0.21, -23, 23);
+    dragShift = clamp((e.clientX - drag.sx) * 0.25, -28, 28);
+    jerkX = clamp((-dx / dt) * 1.5, -1.7, 1.7);
+    jerkY = clamp((-dy / dt) * 1.3, -1.7, 1.7);
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    drag.t = now;
+    wake();
+  });
+  function release(e) {
+    if (drag && drag.id === e.pointerId) {
+      drag = null;
+      wake(2000);
+    }
+  }
+  for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
+    on(graphic, event, release);
+  function updateStatus(msg) {
+    if (status)
+      status.textContent =
+        msg ||
+        (jarPrefs.tilt || jarPrefs.shake
+          ? `センサー：${jarPrefs.tilt ? "傾き" : ""}${jarPrefs.tilt && jarPrefs.shake ? "・" : ""}${jarPrefs.shake ? "振動" : ""} ON`
+          : "センサー OFF · 指やマウスで瓶を揺らせます。");
+    sensor.textContent =
+      jarPrefs.tilt || jarPrefs.shake
+        ? "センサー OFFにする"
+        : "センサー ONにする";
+    sensor.setAttribute(
+      "aria-pressed",
+      String(jarPrefs.tilt || jarPrefs.shake),
+    );
+    sound.textContent = `衝突音 ${jarPrefs.sound ? "ON" : "OFF"}`;
+    sound.setAttribute("aria-pressed", String(jarPrefs.sound));
+  }
+  function watchReadings() {
+    clearTimeout(sensorTimer);
+    receivedTilt = receivedShake = false;
+    if (jarPrefs.tilt || jarPrefs.shake)
+      sensorTimer = setTimeout(() => {
+        if (
+          jarMotion === motion &&
+          ((jarPrefs.tilt && !receivedTilt) ||
+            (jarPrefs.shake && !receivedShake))
+        )
+          updateStatus(
+            "一部のセンサー信号を受信できません。シャッフルやドラッグは利用できます。",
+          );
+      }, 4000);
+  }
+  function angle() {
+    return ((screen.orientation?.angle ?? window.orientation ?? 0) * PI) / 180;
+  }
+  on(window, "deviceorientation", (e) => {
+    if (
+      !jarPrefs.tilt ||
+      reduced ||
+      document.hidden ||
+      !Number.isFinite(e.gamma) ||
+      !Number.isFinite(e.beta)
+    )
+      return;
+    receivedTilt = true;
+    let a = angle(),
+      x = 0.26 * Math.sin((e.gamma * PI) / 180),
+      y = 0.26 * Math.sin((e.beta * PI) / 180);
+    let nx = x * Math.cos(a) + y * Math.sin(a),
+      ny = -x * Math.sin(a) + y * Math.cos(a);
+    if (Math.abs(nx - gx) + Math.abs(ny - gy) > 0.018) {
+      gx = nx;
+      gy = ny;
+      wake(1600);
+    }
+  });
+  on(window, "devicemotion", (e) => {
+    if (!jarPrefs.shake || reduced || document.hidden) return;
+    const valid = (a) => a && [a.x, a.y, a.z].every(Number.isFinite);
+    let force = 0;
+    if (valid(e.acceleration)) {
+      receivedShake = true;
+      force = Math.hypot(e.acceleration.x, e.acceleration.y, e.acceleration.z);
+    } else if (valid(e.accelerationIncludingGravity)) {
+      receivedShake = true;
+      const a = e.accelerationIncludingGravity;
+      if (lastAccel)
+        force = Math.hypot(
+          a.x - lastAccel.x,
+          a.y - lastAccel.y,
+          a.z - lastAccel.z,
+        );
+      lastAccel = { x: a.x, y: a.y, z: a.z };
+    }
+    let now = performance.now();
+    if (force > 15 && now - lastShake > 1300) {
+      lastShake = now;
+      motion.shuffle();
+    }
+  });
+  on(sensor, "click", async () => {
+    if (requesting) return;
+    if (jarPrefs.tilt || jarPrefs.shake) {
+      jarPrefs.tilt = jarPrefs.shake = false;
+      gx = 0;
+      gy = 0.22;
+      lastAccel = null;
+      clearTimeout(sensorTimer);
+      updateStatus();
+      wake();
+      return;
+    }
+    if (reduced) {
+      updateStatus(
+        "端末の「視差効果を減らす」設定に合わせ、センサー演出は停止しています。",
+      );
+      return;
+    }
+    if (!window.isSecureContext) {
+      updateStatus("センサーにはHTTPS接続が必要です。");
+      return;
+    }
+    if (jarPrefs.sound) jarAudioReady();
+    requesting = true;
+    sensor.disabled = true;
+    // Start both iOS permission requests inside the same user gesture, before awaiting either.
+    const request = (api) => {
+      try {
+        return api
+          ? Promise.resolve(
+              typeof api.requestPermission === "function"
+                ? api.requestPermission()
+                : "granted",
+            ).then(
+              (x) => x === "granted",
+              () => false,
+            )
+          : Promise.resolve(false);
+      } catch {
+        return Promise.resolve(false);
+      }
+    };
+    const [tilt, shake] = await Promise.all([
+      request(window.DeviceOrientationEvent),
+      request(window.DeviceMotionEvent),
+    ]);
+    if (jarMotion !== motion) return;
+    requesting = false;
+    sensor.disabled = false;
+    jarPrefs.tilt = tilt;
+    jarPrefs.shake = shake;
+    updateStatus(
+      tilt || shake
+        ? undefined
+        : "センサーを許可できませんでした。端末設定をご確認ください。",
+    );
+    watchReadings();
+  });
+  on(sound, "click", () => {
+    jarPrefs.sound = !jarPrefs.sound;
+    if (jarPrefs.sound && !jarAudioReady()) {
+      jarPrefs.sound = false;
+      updateStatus("この環境では音声を再生できません。");
+      return;
+    }
+    updateStatus();
+  });
+  on(document, "visibilitychange", () => {
+    if (document.hidden) {
+      drag = null;
+      cancelAnimationFrame(motion.raf);
+      motion.raf = 0;
+    } else {
+      wake(pending.length * 170 + 1600);
+    }
+  });
+  updateStatus();
+  watchReadings();
+  if (jarPrefs.sound) jarAudioReady();
+  button.disabled = !bodies.length && !pending.length;
+  if (pending.length) wake(pending.length * 170 + 1500);
+}
+
 function collection(p) {
   let ds = M.days(p).filter((d) => M.reward(s, d)),
     claimed = ds.filter((d) => s.claimed[d]),
@@ -346,7 +882,7 @@ function collection(p) {
   $("view").innerHTML =
     card(
       "ダイヤの貯金箱",
-      `<div class="jar"><div class="jar-graphic"><div class="jar-lid"></div><div class="jar-body">${claimed.map((d, i) => `<span class="${newGems.includes(d) ? "gem-new" : ""}" style="--tilt:${((i * 37) % 43) - 21}deg">${gem(M.reward(s, d), 24)}</span>`).join("")}</div></div><div class="gem-count">${claimed.length} / ${M.days(p).length} 粒</div><small>記録した日々が、少しずつ宝石に。</small><button class="primary" data-act="claim-all" ${available.length ? "" : "disabled"}>${available.length ? `${available.length} 粒を貯金箱に入れる` : "獲得できるダイヤはありません"}</button></div><div class="legend"><span>${gem("rose")}記録日</span><span>${gem("blue")}0円Day</span></div><div class="gem-pool">${claimed.map((d) => `<div class="gem-card">${gem(M.reward(s, d), 29)}<strong>${fmt(d)}</strong>${M.reward(s, d) === "blue" ? "0円Day" : "記録"}</div>`).join("")}</div>`,
+      `<div class="jar"><div class="jar-graphic" id="jarGraphic"><div class="jar-lid"></div><div class="jar-body"><div class="jar-physics" id="jarPhysics">${claimed.map((d) => `<span class="jar-gem" data-gem-date="${d}">${gem(M.reward(s, d), 26)}</span>`).join("")}</div></div></div><button class="secondary shuffle-btn" id="shuffleJar" data-act="shuffle-jar" ${claimed.length ? "" : "disabled"}>シャッフル</button><div class="jar-controls"><button type="button" class="secondary" id="jarSensor" aria-pressed="false">センサー ONにする</button><button type="button" class="secondary" id="jarSound" aria-pressed="false">衝突音 OFF</button></div><p id="jarStatus" class="jar-status" role="status">センサー OFF</p><div class="gem-count">${claimed.length} / ${M.days(p).length} 粒</div><small>記録した日々が、少しずつ宝石に。</small><button class="primary" data-act="claim-all" ${available.length ? "" : "disabled"}>${available.length ? `${available.length} 粒を貯金箱に入れる` : "獲得できるダイヤはありません"}</button></div><div class="legend"><span>${gem("rose")}記録日</span><span>${gem("blue")}0円Day</span></div><div class="gem-pool">${claimed.map((d) => `<div class="gem-card">${gem(M.reward(s, d), 29)}<strong>${fmt(d)}</strong>${M.reward(s, d) === "blue" ? "0円Day" : "記録"}</div>`).join("")}</div>`,
     ) +
     card(
       "過去のコレクション",
@@ -358,6 +894,7 @@ function collection(p) {
         .join("") ||
         '<p class="empty">過去のコレクションはここに残ります。</p>',
     );
+  mountJar(claimed, newGems, p.start);
   newGems = [];
 }
 function settings() {
@@ -872,6 +1409,9 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   switch (d.act) {
+    case "shuffle-jar":
+      jarMotion?.shuffle();
+      break;
     case "entry":
     case "account":
     case "cat":
