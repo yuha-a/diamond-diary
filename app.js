@@ -977,8 +977,8 @@ function collection(p) {
       .reverse();
   $("view").innerHTML =
     card(
-      "ダイヤの貯金箱",
-      `<div class="jar"><div class="jar-graphic" id="jarGraphic"><div class="jar-lid"></div><div class="jar-body"><div class="jar-physics" id="jarPhysics">${claimed.map((d) => `<span class="jar-gem" data-gem-date="${d}">${gem(M.reward(s, d), 26)}</span>`).join("")}</div></div></div><button class="secondary shuffle-btn" id="shuffleJar" data-act="shuffle-jar" ${claimed.length ? "" : "disabled"}>シャッフル</button><div class="jar-controls"><button type="button" class="secondary" id="jarSensor" aria-pressed="false">センサー ONにする</button><button type="button" class="secondary" id="jarSound" aria-pressed="false">衝突音 OFF</button></div><p id="jarStatus" class="jar-status" role="status">センサー OFF</p><div class="gem-count">${claimed.length} / ${M.days(p).length} 粒</div><small>記録した日々が、少しずつ宝石に。</small><button class="primary" data-act="claim-all" ${available.length ? "" : "disabled"}>${available.length ? `${available.length} 粒を貯金箱に入れる` : "獲得できるダイヤはありません"}</button></div><div class="legend"><span>${gem("rose")}記録日</span><span>${gem("blue")}0円Day</span></div><div class="gem-pool">${claimed.map((d) => `<div class="gem-card">${gem(M.reward(s, d), 29)}<strong>${fmt(d)}</strong>${M.reward(s, d) === "blue" ? "0円Day" : "記録"}</div>`).join("")}</div>`,
+      "コレクション",
+      `<div class="jar"><div class="jar-graphic" id="jarGraphic"><div class="jar-lid"></div><div class="jar-body"><div class="jar-physics" id="jarPhysics">${claimed.map((d) => `<span class="jar-gem" data-gem-date="${d}">${gem(M.reward(s, d), 26)}</span>`).join("")}</div></div></div><button class="secondary shuffle-btn" id="shuffleJar" data-act="shuffle-jar" ${claimed.length ? "" : "disabled"}>シャッフル</button><div class="jar-controls"><button type="button" class="secondary" id="jarSensor" aria-pressed="false">センサー ONにする</button><button type="button" class="secondary" id="jarSound" aria-pressed="false">衝突音 OFF</button></div><p id="jarStatus" class="jar-status" role="status">センサー OFF</p><div class="gem-count">${claimed.length} / ${M.days(p).length} 粒</div><button class="primary" data-act="claim-all" ${available.length ? "" : "disabled"}>${available.length ? `${available.length} 粒を貯金箱に入れる` : "獲得できるダイヤはありません"}</button></div><div class="legend"><span>${gem("rose")}記録日</span><span>${gem("blue")}0円Day</span></div><div class="gem-pool">${claimed.map((d) => `<div class="gem-card">${gem(M.reward(s, d), 29)}<strong>${fmt(d)}</strong>${M.reward(s, d) === "blue" ? "0円Day" : "記録"}</div>`).join("")}</div>`,
     ) +
     card(
       "過去のコレクション",
@@ -1077,8 +1077,9 @@ function openForm(type, id = "", kind = "expense") {
           `required max="${M.today()}"`,
         ),
       ) +
+      `<div id="openingField">` +
       field(
-        "開始残高（カードは未払い額を正数で入力）",
+        "開始残高",
         input(
           "opening",
           v.type === "card" ? -v.opening : (v.opening ?? 0),
@@ -1086,6 +1087,7 @@ function openForm(type, id = "", kind = "expense") {
           'required step="1"',
         ),
       ) +
+      `</div><div id="cardSchedule" class="hidden">` +
       field(
         "カード締め日",
         input(
@@ -1110,7 +1112,8 @@ function openForm(type, id = "", kind = "expense") {
           ],
           String(v.dueOffset ?? (v.dueDay <= v.closeDay ? 1 : 0)),
         ),
-      );
+      ) +
+      `</div>`;
   } else if (type === "cat") {
     body =
       field(
@@ -1207,6 +1210,25 @@ function openForm(type, id = "", kind = "expense") {
       `<div id="methodField">${field("支払い方法", select("method", methods, x.method))}</div><div id="catField">${field("カテゴリ", select("category", cats, x.category || "other"))}</div><div id="fromField">${field("支払元", select("from", accounts, x.from))}</div><div id="toField">${field("入金先", select("to", accounts, x.to))}</div>`;
   }
   $("fields").innerHTML = body;
+  if (type === "account") {
+    const form = $("form");
+    const refresh = () => {
+      const isCard = form.elements.type.value === "card";
+      $("cardSchedule").classList.toggle("hidden", !isCard);
+      for (const name of ["closeDay", "dueDay", "dueOffset"]) {
+        const control = form.elements[name];
+        control.disabled = !isCard;
+        control.required = isCard;
+      }
+      $("openingField").querySelector("label").textContent = isCard
+        ? "開始残高（未払い額を正数で入力）"
+        : "開始残高";
+      if (isCard) form.elements.opening.min = "0";
+      else form.elements.opening.removeAttribute("min");
+    };
+    form.elements.type.onchange = refresh;
+    refresh();
+  }
   if (type === "entry" || type === "rule") {
     let form = $("form");
     let refresh = () => {
@@ -1323,21 +1345,28 @@ $("form").onsubmit = async (ev) => {
           )
         )
           throw Error("開始日は既存記録より前にしてください。");
-        if (
-          f.type === "card" &&
-          Number(f.dueOffset) === 0 &&
-          Number(f.dueDay) <= Number(f.closeDay)
-        )
-          throw Error("締め日より後の引落日を指定してください。");
+        const closeDay = Number(f.closeDay),
+          dueDay = Number(f.dueDay),
+          dueOffset = Number(f.dueOffset);
+        if (f.type === "card") {
+          if (
+            ![closeDay, dueDay].every(
+              (d) => Number.isInteger(d) && d >= 1 && d <= 31,
+            ) ||
+            ![0, 1, 2].includes(dueOffset) ||
+            f.dueOffset === ""
+          )
+            throw Error("締め日・引落日・引落月を確認してください。");
+          if (dueOffset === 0 && dueDay <= closeDay)
+            throw Error("締め日より後の引落日を指定してください。");
+        }
         obj = {
           id: id || M.uid(),
           name: f.name.trim(),
           type: f.type,
           opening: f.type === "card" ? -opening : opening,
           openingDate: f.openingDate,
-          closeDay: Number(f.closeDay),
-          dueDay: Number(f.dueDay),
-          dueOffset: Number(f.dueOffset),
+          ...(f.type === "card" ? { closeDay, dueDay, dueOffset } : {}),
         };
         break;
       }
