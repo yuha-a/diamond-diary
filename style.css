@@ -1277,3 +1277,35 @@ input[type="file"] {
     inset 7px 0 0 #ffffff18,
     inset -8px 0 0 #cdd6ee10;
 }
+
+/* v1.3.6: larger gems, screen-only amount privacy, incremental calendar. */
+.jar-gem,
+.jar-body .jar-gem svg {
+  width: 34px;
+  height: 34px;
+}
+.calendar-scroll {
+  overflow-anchor: none;
+}
+.privacy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+.privacy-row p {
+  margin: 0;
+}
+#privacyToggle {
+  flex-shrink: 0;
+  min-height: 34px;
+}
+/* Amount inputs remain editable: focusing one explicitly reveals its value. */
+:root[data-privacy="hidden"]
+  #fields
+  :is(input[name="amount"], input[name="opening"], input[name="target"]):not(
+    :focus
+  ) {
+  -webkit-text-security: disc;
+}

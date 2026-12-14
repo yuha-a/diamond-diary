@@ -6,10 +6,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#f8f6fa">
     <title>Diamond Diary</title>
-    <link rel="stylesheet" href="style.css?v=1.3.1">
+    <link rel="stylesheet" href="style.css?v=1.3.6">
     <script src="firebase-config.js?v=1.3.1" defer></script>
     <script src="model.js?v=1.3.1" defer></script>
-    <script src="app.js?v=1.3.5" defer></script>
+    <script src="app.js?v=1.3.6" defer></script>
 </head>
 
 <body>
@@ -68,7 +68,10 @@
             <div class="hero-top"><button id="prev" class="arrow" aria-label="前の期間">‹</button>
                 <div id="period" class="period"></div><button id="next" class="arrow" aria-label="次の期間">›</button>
             </div>
-            <p class="muted" style="margin-top:10px">この期間の支出</p>
+            <div class="privacy-row">
+                <p class="muted">この期間の支出</p><button type="button" id="privacyToggle" class="pill"
+                    aria-pressed="true">金額を表示</button>
+            </div>
             <div id="total" class="total"></div>
             <div id="metrics" class="metrics"></div>
         </section>

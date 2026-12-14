@@ -13,7 +13,8 @@ const M = DD,
           "'": "&#39;",
         })[c],
     ),
-  yen = (n) => "¥" + Number(n).toLocaleString("ja-JP"),
+  yen = (n) =>
+    privacyHidden ? "¥*****" : "¥" + Number(n).toLocaleString("ja-JP"),
   fmt = (d) => d.slice(5).replace("-", "/"),
   opt = (v, n, sel) =>
     `<option value="${esc(v)}" ${v === sel ? "selected" : ""}>${esc(n)}</option>`,
@@ -67,6 +68,26 @@ let s = M.defaults(),
   gateEpoch = 0,
   pendingRemote = null,
   approved = false;
+// Screen-only privacy: never store the reveal state in Firebase or backups.
+let privacyHidden = true;
+let calendarWindow = null;
+const JAR_GEM_SIZE = 34;
+function updatePrivacyUI() {
+  document.documentElement.dataset.privacy = privacyHidden ? "hidden" : "shown";
+  const button = $("privacyToggle");
+  button.textContent = privacyHidden ? "金額を表示" : "金額を隠す";
+  button.setAttribute("aria-pressed", String(privacyHidden));
+  button.setAttribute(
+    "aria-label",
+    privacyHidden ? "金額を表示する" : "金額を隠す",
+  );
+}
+function setPrivacy(hidden) {
+  if (privacyHidden === hidden) return;
+  privacyHidden = hidden;
+  updatePrivacyUI();
+  if (!$("app").classList.contains("hidden")) render();
+}
 const GEM_PALETTES = {
   rose: ["#eab4ca", "#c789a5", "#d18da9"],
   serenity: ["#acc5ed", "#819dcb", "#83a1d3"],
@@ -191,6 +212,8 @@ function gate(msg) {
   $("login").classList.toggle("hidden", !!user);
 }
 function show() {
+  privacyHidden = true;
+  updatePrivacyUI();
   $("gate").classList.add("hidden");
   $("app").classList.remove("hidden");
   $("navWrap").classList.remove("hidden");
@@ -241,6 +264,7 @@ async function mutate(fn) {
   }
 }
 function render() {
+  updatePrivacyUI();
   applyAppearance();
   stopJar();
   let p = period(),
@@ -287,49 +311,64 @@ function render() {
       el.scrollTop = $("currentPeriod").offsetTop;
       scrollToPeriod = false;
     } else el.scrollTop = old;
+    attachCalendarScroll(el, p);
   }
 }
-function calendar(p, t) {
-  let periods = [
-    M.bounds(M.add(p.start, -1), s.startDay),
-    p,
-    M.bounds(p.next, s.startDay),
-  ];
-  let grid = periods
-    .map((b, i) => {
-      let ds = M.days(b),
-        prefix = M.date(b.start).getDay(),
-        cells = Array(prefix).fill("");
-      cells.push(...ds);
-      while (cells.length % 7) cells.push("");
-      return `<div class="period-block" ${i === 1 ? 'id="currentPeriod"' : ""}><h3>${b.start.slice(0, 4)}年 ${fmt(b.start)} – ${fmt(b.end)}</h3><div class="week">${cells
-        .map((d) => {
-          if (!d) return '<span class="day out"></span>';
-          let es = s.entries.filter((e) => e.date === d),
-            r = M.reward(s, d),
-            n = sum(es, (e) => M.counted(s, e));
-          return `<button data-day="${d}" class="day ${d === selected ? "selected" : ""} ${d === M.today() ? "today" : ""} ${d > M.today() ? "future" : ""}"><span class="num">${Number(d.slice(-2))}</span><span class="amount">${es.length || s.closed[d] ? yen(n) : "—"}</span><span class="dots">${[
-            ...new Set(es.map((e) => e.category)),
-          ]
-            .slice(0, 4)
-            .map(
-              (id) =>
-                `<i class="dot" style="background:${esc(s.categories.find((c) => c.id === id)?.color || "#aaa")}"></i>`,
-            )
-            .join(
-              "",
-            )}</span>${r ? `<span class="gemtiny" style="opacity:${s.claimed[d] ? 1 : 0.45}">${gem(r, 15)}</span>` : ""}</button>`;
-        })
-        .join("")}</div></div>`;
+function calendarBlock(b, p) {
+  let ds = M.days(b),
+    prefix = M.date(b.start).getDay(),
+    cells = Array(prefix).fill("");
+  cells.push(...ds);
+  while (cells.length % 7) cells.push("");
+  return `<div class="period-block" ${b.start === p.start ? 'id="currentPeriod"' : ""}><h3>${b.start.slice(0, 4)}年 ${fmt(b.start)} – ${fmt(b.end)}</h3><div class="week">${cells
+    .map((d) => {
+      if (!d) return '<span class="day out"></span>';
+      let es = s.entries.filter((e) => e.date === d),
+        r = M.reward(s, d),
+        n = sum(es, (e) => M.counted(s, e));
+      return `<button data-day="${d}" class="day ${d === selected ? "selected" : ""} ${d === M.today() ? "today" : ""} ${d > M.today() ? "future" : ""}"><span class="num">${Number(d.slice(-2))}</span><span class="amount">${es.length || s.closed[d] ? yen(n) : "—"}</span><span class="dots">${[
+        ...new Set(es.map((e) => e.category)),
+      ]
+        .slice(0, 4)
+        .map(
+          (id) =>
+            `<i class="dot" style="background:${esc(s.categories.find((c) => c.id === id)?.color || "#aaa")}"></i>`,
+        )
+        .join(
+          "",
+        )}</span>${r ? `<span class="gemtiny" style="opacity:${s.claimed[d] ? 1 : 0.45}">${gem(r, 15)}</span>` : ""}</button>`;
     })
-    .join("");
+    .join("")}</div></div>`;
+}
+function calendar(p, t) {
+  if (
+    scrollToPeriod ||
+    !calendarWindow ||
+    calendarWindow.anchor !== p.start ||
+    calendarWindow.day !== s.startDay
+  ) {
+    calendarWindow = {
+      anchor: p.start,
+      day: s.startDay,
+      first: M.bounds(M.add(p.start, -1), s.startDay).start,
+      last: M.bounds(p.next, s.startDay).start,
+    };
+  }
+  let periods = [];
+  for (
+    let b = M.bounds(calendarWindow.first, s.startDay);
+    b.start <= calendarWindow.last;
+    b = M.bounds(b.next, s.startDay)
+  )
+    periods.push(b);
+  const grid = periods.map((b) => calendarBlock(b, p)).join("");
   let es = s.entries.filter((e) => e.date === selected),
     r = M.reward(s, selected),
     future = selected > M.today();
   $("view").innerHTML =
     card(
-      "カレンダー",
-      `<div class="weekdays">${["日", "月", "火", "水", "木", "金", "土"].map((d) => `<span>${d}</span>`).join("")}</div><div id="calScroll" class="calendar-scroll" style="position:relative">${grid}</div><p class="subtle">前後の期間もスクロールできます。矢印でさらに移動。</p>`,
+      "縦スクロールカレンダー",
+      `<div class="weekdays">${["日", "月", "火", "水", "木", "金", "土"].map((d) => `<span>${d}</span>`).join("")}</div><div id="calScroll" class="calendar-scroll" style="position:relative">${grid}</div><p class="subtle">上下にスクロールすると前後の期間を順次表示します。上の矢印でも移動できます。</p>`,
     ) +
     card(
       `${selected.replaceAll("-", "/")} の記録`,
@@ -342,6 +381,49 @@ function calendar(p, t) {
           `<p>${r ? gem(r, 22) + " " + (r === "blue" ? "0円Day" : "記録Day") : "未記録の日です"}</p><div class="actions">${!es.length ? btn("closed", s.closed[selected] ? "0円Dayを取り消す" : "0円Dayを記録") : ""}${r ? `<button class="primary" data-act="claim" ${s.claimed[selected] ? "disabled" : ""}>${s.claimed[selected] ? "獲得済み" : "ダイヤを獲得"}</button>` : ""}</div>`,
         )
       : "");
+}
+function attachCalendarScroll(el, p) {
+  // Prepend while keeping the same visible day at the same screen position.
+  // Append only on demand; no Firestore reads are needed for extra periods.
+  let extending = false;
+  el.addEventListener(
+    "scroll",
+    () => {
+      if (extending || !el.isConnected || !calendarWindow) return;
+      const nearTop = el.scrollTop < 100;
+      const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop < 100;
+      if (!nearTop && !nearBottom) return;
+      extending = true;
+      try {
+        if (nearTop) {
+          const oldHeight = el.scrollHeight,
+            oldTop = el.scrollTop;
+          let blocks = [];
+          for (let i = 0; i < 2; i++) {
+            const b = M.bounds(M.add(calendarWindow.first, -1), s.startDay);
+            calendarWindow.first = b.start;
+            blocks.unshift(calendarBlock(b, p));
+          }
+          el.insertAdjacentHTML("afterbegin", blocks.join(""));
+          el.scrollTop = oldTop + el.scrollHeight - oldHeight;
+        } else {
+          let blocks = [];
+          for (let i = 0; i < 2; i++) {
+            const b = M.bounds(
+              M.bounds(calendarWindow.last, s.startDay).next,
+              s.startDay,
+            );
+            calendarWindow.last = b.start;
+            blocks.push(calendarBlock(b, p));
+          }
+          el.insertAdjacentHTML("beforeend", blocks.join(""));
+        }
+      } finally {
+        extending = false;
+      }
+    },
+    { passive: true },
+  );
 }
 function entryRow(e) {
   return `<div class="entry"><div class="desc"><strong>${esc(e.note || kinds[e.kind])}</strong><small>${esc(kinds[e.kind])} · ${esc(e.kind === "expense" ? mName(e.method) : [e.from && aName(e.from), e.to && aName(e.to)].filter(Boolean).join(" → "))}${e.category ? " · " + esc(cName(e.category)) : ""}${e.ruleId ? " · 定期" : ""}</small></div><div class="value">${yen(e.amount)}${["expense", "charge"].includes(e.kind) ? `<small>計上 ${yen(M.counted(s, e))}</small>` : ""}</div>${e.kind === "adjust" ? "" : btn("entry", "編集", e.id, "iconbtn")}</div>`;
@@ -501,7 +583,7 @@ function mountJar(dates, fresh, periodKey) {
   if (!layer || !button) return;
   const W = 174,
     H = 169,
-    R = 11,
+    R = 15.1,
     PI = Math.PI,
     reduced = matchMedia("(prefers-reduced-motion: reduce)").matches,
     clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -535,7 +617,8 @@ function mountJar(dates, fresh, periodKey) {
     receivedTilt = false,
     receivedShake = false,
     requesting = false,
-    quietFrames = 0;
+    quietFrames = 0,
+    settleProgress = 0;
   const motion = {
     raf: 0,
     dispose() {
@@ -613,7 +696,7 @@ function mountJar(dates, fresh, periodKey) {
       b.w *= 0.977;
       walls(b);
     }
-    for (let k = 0; k < 5; k++) {
+    for (let k = 0; k < 10; k++) {
       for (let i = 0; i < bodies.length; i++)
         for (let j = i + 1; j < bodies.length; j++) {
           let a = bodies[i],
@@ -652,7 +735,7 @@ function mountJar(dates, fresh, periodKey) {
   function paint() {
     for (const b of bodies) {
       b.el.style.visibility = "visible";
-      b.el.style.transform = `translate3d(${b.x - 13}px,${b.y - 13}px,0) rotate(${b.a}rad)`;
+      b.el.style.transform = `translate3d(${b.x - JAR_GEM_SIZE / 2}px,${b.y - JAR_GEM_SIZE / 2}px,0) rotate(${b.a}rad)`;
     }
     let wobble = shuffleFrames
       ? Math.sin(shuffleFrames * 0.24) * Math.min(12, shuffleFrames * 0.18)
@@ -687,6 +770,7 @@ function mountJar(dates, fresh, periodKey) {
     )
       return;
     quietFrames = 0;
+    settleProgress = 0;
     until = Math.max(until, performance.now() + ms);
     if (!motion.raf) {
       previous = 0;
@@ -735,6 +819,32 @@ function mountJar(dates, fresh, periodKey) {
         Math.abs(dragShift) < 0.05 &&
         Math.abs(jerkX) < 0.01 &&
         Math.abs(jerkY) < 0.01;
+      // Dense piles can retain tiny contact-solver oscillations. Ease those
+      // out over visible frames rather than jumping to a new settled layout.
+      const lowMotion = bodies.every(
+        (b, i) =>
+          Math.hypot(b.x - before[i][0], b.y - before[i][1]) < 0.65 &&
+          Math.abs(b.a - before[i][2]) < 0.035,
+      );
+      if (
+        calm &&
+        now >= until &&
+        (settleProgress > 0 || lowMotion || now > until + 3500)
+      ) {
+        settleProgress = Math.min(1, settleProgress + 1 / 100);
+        const fade =
+          1 - settleProgress * settleProgress * (3 - 2 * settleProgress);
+        for (let i = 0; i < bodies.length; i++) {
+          const b = bodies[i],
+            [x, y, a] = before[i];
+          b.x = x + (b.x - x) * fade;
+          b.y = y + (b.y - y) * fade;
+          b.a = a + (b.a - a) * fade;
+          b.vx *= fade;
+          b.vy *= fade;
+          b.w *= fade;
+        }
+      } else settleProgress = 0;
       const still =
         calm &&
         bodies.every(
@@ -1002,7 +1112,7 @@ function collection(p) {
   $("view").innerHTML =
     card(
       "コレクション",
-      `<div class="jar"><div class="jar-graphic" id="jarGraphic"><div class="jar-lid"></div><div class="jar-body"><div class="jar-physics" id="jarPhysics">${claimed.map((d) => `<span class="jar-gem" data-gem-date="${d}">${gem(M.reward(s, d), 26)}</span>`).join("")}</div></div></div><button class="secondary shuffle-btn" id="shuffleJar" data-act="shuffle-jar" ${claimed.length ? "" : "disabled"}>シャッフル</button><div class="jar-controls"><button type="button" class="secondary" id="jarSensor" aria-pressed="false">センサー ONにする</button><button type="button" class="secondary" id="jarSound" aria-pressed="false">音 OFF</button></div><p id="jarStatus" class="jar-status" role="status">センサー OFF</p><div class="gem-count">${claimed.length} / ${M.days(p).length} 粒</div><button class="primary" data-act="claim-all" ${available.length ? "" : "disabled"}>${available.length ? `${available.length} 瓶に入れる` : "獲得できるダイヤはありません"}</button></div><div class="legend"><span>${gem("rose")}記録日</span><span>${gem("blue")}0円Day</span></div><div class="gem-pool">${claimed.map((d) => `<div class="gem-card">${gem(M.reward(s, d), 29)}<strong>${fmt(d)}</strong>${M.reward(s, d) === "blue" ? "0円Day" : "記録"}</div>`).join("")}</div>`,
+      `<div class="jar"><div class="jar-graphic" id="jarGraphic"><div class="jar-lid"></div><div class="jar-body"><div class="jar-physics" id="jarPhysics">${claimed.map((d) => `<span class="jar-gem" data-gem-date="${d}">${gem(M.reward(s, d), JAR_GEM_SIZE)}</span>`).join("")}</div></div></div><button class="secondary shuffle-btn" id="shuffleJar" data-act="shuffle-jar" ${claimed.length ? "" : "disabled"}>シャッフル</button><div class="jar-controls"><button type="button" class="secondary" id="jarSensor" aria-pressed="false">センサー ONにする</button><button type="button" class="secondary" id="jarSound" aria-pressed="false">音 OFF</button></div><p id="jarStatus" class="jar-status" role="status">センサー OFF</p><div class="gem-count">${claimed.length} / ${M.days(p).length} 粒</div><button class="primary" data-act="claim-all" ${available.length ? "" : "disabled"}>${available.length ? `${available.length} 粒を瓶に入れる` : "獲得できるダイヤはありません"}</button></div><div class="legend"><span>${gem("rose")}記録日</span><span>${gem("blue")}0円Day</span></div><div class="gem-pool">${claimed.map((d) => `<div class="gem-card">${gem(M.reward(s, d), 29)}<strong>${fmt(d)}</strong>${M.reward(s, d) === "blue" ? "0円Day" : "記録"}</div>`).join("")}</div>`,
     ) +
     card(
       "過去のコレクション",
@@ -1518,6 +1628,19 @@ $("del").onclick = async () => {
   if (ok) $("dlg").close();
 };
 $("close").onclick = () => $("dlg").close();
+$("privacyToggle").onclick = () => setPrivacy(!privacyHidden);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    if (
+      document.activeElement?.matches?.(
+        "#fields input[name=amount], #fields input[name=opening], #fields input[name=target]",
+      )
+    )
+      document.activeElement.blur();
+    setPrivacy(true);
+  }
+});
+window.addEventListener("pagehide", () => setPrivacy(true));
 $("prev").onclick = () => {
   ref = selected = M.add(period().start, -1);
   scrollToPeriod = true;
@@ -1535,8 +1658,10 @@ $("todayBtn").onclick = () => {
   render();
 };
 document.addEventListener("change", (e) => {
-  if (e.target.id === "startDay")
+  if (e.target.id === "startDay") {
+    scrollToPeriod = true;
     mutate((n) => (n.startDay = Number(e.target.value)));
+  }
   if (["background", "recordGem", "zeroGem"].includes(e.target.id)) {
     const key = e.target.id,
       value = e.target.value;
