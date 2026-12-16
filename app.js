@@ -158,7 +158,7 @@ async function previewRestore(file) {
     if (epoch !== gateEpoch || s !== original || tab !== "settings") return;
     const target = $("restorePreview");
     if (!target) return;
-    target.innerHTML = `<div class="restore-panel"><strong>復元する内容</strong><p>記録 ${b.state.entries.length} 件・口座 ${b.state.accounts.length} 件・ダイヤ ${Object.keys(b.state.claimed).length} 粒</p><p>現在の家計簿をすべて置き換えます。追加・結合ではありません。</p>${b.legacy ? "<p>旧形式のJSONです。所有者を確認できないため、自分のファイルか確認してください。</p>" : ""}<label class="restore-check"><input type="checkbox" id="restoreAck"> 現在のデータをバックアップし、上書きに同意します</label><div class="actions"><button type="button" class="secondary" id="restoreCancel">キャンセル</button><button type="button" class="primary danger" id="restoreDo" disabled>復元する</button></div></div>`;
+    target.innerHTML = `<div class="restore-panel"><strong>復元する内容</strong><p>記録 ${b.state.entries.length} 件・予定 ${b.state.plans.length} 件・口座 ${b.state.accounts.length} 件・ダイヤ ${Object.keys(b.state.claimed).length} 粒</p><p>現在の家計簿をすべて置き換えます。追加・結合ではありません。</p>${b.legacy ? "<p>旧形式のJSONです。所有者を確認できないため、自分のファイルか確認してください。</p>" : ""}<label class="restore-check"><input type="checkbox" id="restoreAck"> 現在のデータをバックアップし、上書きに同意します</label><div class="actions"><button type="button" class="secondary" id="restoreCancel">キャンセル</button><button type="button" class="primary danger" id="restoreDo" disabled>復元する</button></div></div>`;
     const ack = $("restoreAck"),
       go = $("restoreDo");
     ack.onchange = () => (go.disabled = !ack.checked);
@@ -228,6 +228,7 @@ async function mutate(fn) {
   busy = true;
   let next = structuredClone(s);
   try {
+    next.plans ??= [];
     fn(next);
     for (let d of Object.keys(next.claimed))
       if (!M.reward(next, d)) delete next.claimed[d];
@@ -288,6 +289,7 @@ function render() {
   $("nav").innerHTML = [
     ["calendar", "▦", "記録"],
     ["report", "◔", "分析"],
+    ["plans", "□", "予定"],
     ["assets", "▤", "資産"],
     ["collection", "◇", "収集"],
     ["settings", "⚙", "設定"],
@@ -301,6 +303,7 @@ function render() {
   ({
     calendar: calendar,
     report: report,
+    plans: plans,
     assets: assets,
     collection: collection,
     settings: settings,
@@ -336,7 +339,7 @@ function calendarBlock(b, p) {
         )
         .join(
           "",
-        )}</span>${r ? `<span class="gemtiny" style="opacity:${s.claimed[d] ? 1 : 0.45}">${gem(r, 15)}</span>` : ""}</button>`;
+        )}</span>${(s.plans || []).some((x) => x.date === d && x.status === "pending") ? '<span class="plan-mark">予定</span>' : ""}${r ? `<span class="gemtiny" style="opacity:${s.claimed[d] ? 1 : 0.45}">${gem(r, 15)}</span>` : ""}</button>`;
     })
     .join("")}</div></div>`;
 }
@@ -374,6 +377,17 @@ function calendar(p, t) {
       `${selected.replaceAll("-", "/")} の記録`,
       es.map(entryRow).join("") || '<p class="empty">記録なし</p>',
       future ? "" : btn("entry", "＋ 記録", "", "primary"),
+    ) +
+    card(
+      "この日の支出予定",
+      (s.plans || [])
+        .filter((x) => x.date === selected)
+        .map(
+          (x) =>
+            `<div class="entry"><div class="desc"><strong>${esc(x.note)}</strong><small>${{ pending: "未払い", done: "支払済み", cancelled: "取消" }[x.status]}</small></div><div class="value">${yen(x.amount)}</div>${btn("plan", "編集", x.id, "iconbtn")}</div>`,
+        )
+        .join("") || '<p class="empty">予定なし</p>',
+      btn("plan", "＋ 予定", "", "secondary"),
     ) +
     (!future
       ? card(
@@ -427,6 +441,35 @@ function attachCalendarScroll(el, p) {
 }
 function entryRow(e) {
   return `<div class="entry"><div class="desc"><strong>${esc(e.note || kinds[e.kind])}</strong><small>${esc(kinds[e.kind])} · ${esc(e.kind === "expense" ? mName(e.method) : [e.from && aName(e.from), e.to && aName(e.to)].filter(Boolean).join(" → "))}${e.category ? " · " + esc(cName(e.category)) : ""}${e.ruleId ? " · 定期" : ""}</small></div><div class="value">${yen(e.amount)}${["expense", "charge"].includes(e.kind) ? `<small>計上 ${yen(M.counted(s, e))}</small>` : ""}</div>${e.kind === "adjust" ? "" : btn("entry", "編集", e.id, "iconbtn")}</div>`;
+}
+function plans(p, t) {
+  const list = (s.plans || [])
+    .filter((x) => x.date >= p.start && x.date <= p.end)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const planned = sum(
+    list.filter((x) => x.status !== "cancelled"),
+    (x) => x.amount,
+  );
+  const remaining = sum(
+    list.filter((x) => x.status === "pending"),
+    (x) => x.amount,
+  );
+  const labels = { pending: "未払い", done: "支払済み", cancelled: "取消" };
+  $("view").innerHTML =
+    card(
+      "この期間の支出予定",
+      `<div class="metrics"><div class="metric"><span>予定総額</span><strong>${yen(planned)}</strong></div><div class="metric"><span>未払い予定額</span><strong>${yen(remaining)}</strong></div><div class="metric"><span>実績（計上支出）</span><strong>${yen(t.expense)}</strong></div><div class="metric"><span>着地見込み</span><strong>${yen(t.expense + remaining)}</strong></div></div><p class="subtle">着地見込み＝計上支出＋未払い予定額。実際の支出を記録したら予定を支払済みに変更してください。予定は残高・ダイヤに反映されません。</p>`,
+    ) +
+    card(
+      "予定一覧",
+      list
+        .map(
+          (x) =>
+            `<div class="entry"><div class="desc"><strong>${esc(x.note)}</strong><small>${esc(x.date)} · ${labels[x.status]}</small></div><div class="value">${yen(x.amount)}</div>${btn("plan", "編集", x.id, "iconbtn")}</div>`,
+        )
+        .join("") || '<p class="empty">予定なし</p>',
+      btn("plan", "＋ 予定", "", "primary"),
+    );
 }
 function report(p, t) {
   let f = mode === "actual" ? actual : (e) => M.counted(s, e),
@@ -1178,6 +1221,7 @@ function openForm(type, id = "", kind = "expense") {
     cat: s.categories,
     method: s.methods,
     rule: s.rules,
+    plan: s.plans || [],
   }[type]?.find((x) => x.id === id);
   let v = e || {};
   $("dlgTitle").textContent =
@@ -1187,6 +1231,7 @@ function openForm(type, id = "", kind = "expense") {
       cat: "カテゴリ",
       method: "支払い方法",
       rule: "定期登録",
+      plan: "支出予定",
       adjust: "残高修正",
     }[type] + (e ? "を編集" : "");
   $("del").classList.toggle("hidden", !e || type === "adjust");
@@ -1195,7 +1240,43 @@ function openForm(type, id = "", kind = "expense") {
     methods = s.methods.map((m) => [m.id, m.name]),
     cats = s.categories.map((c) => [c.id, c.name]);
   let body = "";
-  if (type === "account") {
+  if (type === "plan") {
+    body =
+      field(
+        "予定日",
+        input(
+          "date",
+          v.date ||
+            (tab === "plans"
+              ? M.today() >= period().start && M.today() <= period().end
+                ? M.today()
+                : period().start
+              : selected),
+          "date",
+          "required",
+        ),
+      ) +
+      field(
+        "内容",
+        input("note", v.note || "", "text", 'required maxlength="100"'),
+      ) +
+      field(
+        "予定金額（円）",
+        input("amount", v.amount ?? "", "number", 'required min="1" step="1"'),
+      ) +
+      field(
+        "状態",
+        select(
+          "status",
+          [
+            ["pending", "未払い"],
+            ["done", "支払済み"],
+            ["cancelled", "取消"],
+          ],
+          v.status || "pending",
+        ),
+      );
+  } else if (type === "account") {
     body =
       field(
         "口座名",
@@ -1439,10 +1520,30 @@ $("form").onsubmit = async (ev) => {
         cat: n.categories,
         method: n.methods,
         rule: n.rules,
+        plan: n.plans,
       }[type],
       old = arr?.find((x) => x.id === id),
       obj;
     switch (type) {
+      case "plan":
+        if (
+          !f.note.trim() ||
+          f.note.length > 100 ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(f.date) ||
+          M.key(M.date(f.date)) !== f.date ||
+          !Number.isSafeInteger(Number(f.amount)) ||
+          Number(f.amount) <= 0 ||
+          !["pending", "done", "cancelled"].includes(f.status)
+        )
+          throw Error("予定の入力内容を確認してください。");
+        obj = {
+          id: id || M.uid(),
+          date: f.date,
+          note: f.note.trim(),
+          amount: Number(f.amount),
+          status: f.status,
+        };
+        break;
       case "entry":
         obj = {
           ...transaction(f, old),
@@ -1598,6 +1699,7 @@ $("del").onclick = async () => {
       cat: "categories",
       method: "methods",
       rule: "rules",
+      plan: "plans",
     }[type];
     if (
       type === "account" &&
@@ -1701,6 +1803,7 @@ document.addEventListener("click", async (ev) => {
     case "shuffle-jar":
       jarMotion?.shuffle();
       break;
+    case "plan":
     case "entry":
     case "account":
     case "cat":

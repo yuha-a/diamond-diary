@@ -1309,3 +1309,13 @@ input[type="file"] {
   ) {
   -webkit-text-security: disc;
 }
+
+/* Spending plans */
+.navinner {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.plan-mark {
+  font-size: 9px;
+  color: inherit;
+  opacity: 0.8;
+}

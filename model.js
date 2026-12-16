@@ -52,6 +52,7 @@
     closed: {},
     claimed: {},
     rules: [],
+    plans: [],
   });
   const get = (s, id) => s.accounts.find((a) => a.id === id),
     method = (s, id) => s.methods.find((a) => a.id === id),
@@ -315,13 +316,22 @@
           "rules",
           "closed",
           "claimed",
+          "plans",
         ].includes(k),
       ),
       "未対応のデータ項目",
     );
     let n = structuredClone(raw);
+    if (n.plans === undefined) n.plans = [];
     requireOK(dayNum(n.startDay), "集計開始日");
-    for (const k of ["categories", "accounts", "methods", "entries", "rules"]) {
+    for (const k of [
+      "categories",
+      "accounts",
+      "methods",
+      "entries",
+      "rules",
+      "plans",
+    ]) {
       requireOK(Array.isArray(n[k]), k);
       let ids = new Set();
       for (const x of n[k]) {
@@ -329,6 +339,17 @@
         ids.add(x.id);
       }
     }
+    for (const x of n.plans)
+      requireOK(
+        validDay(x.date) &&
+          text(x.note) &&
+          x.note.trim() &&
+          x.note.length <= 100 &&
+          amt(x.amount) &&
+          x.amount > 0 &&
+          ["pending", "done", "cancelled"].includes(x.status),
+        "支出予定",
+      );
     for (const x of n.categories)
       requireOK(
         text(x.name) && x.name.trim() && /^#[0-9a-f]{6}$/i.test(x.color),
