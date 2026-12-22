@@ -13,8 +13,7 @@ const M = DD,
           "'": "&#39;",
         })[c],
     ),
-  yen = (n) =>
-    privacyHidden ? "¥*****" : "¥" + Number(n).toLocaleString("ja-JP"),
+  yen = (n) => "¥" + Number(n).toLocaleString("ja-JP"),
   fmt = (d) => d.slice(5).replace("-", "/"),
   opt = (v, n, sel) =>
     `<option value="${esc(v)}" ${v === sel ? "selected" : ""}>${esc(n)}</option>`,
@@ -64,29 +63,34 @@ let s = M.defaults(),
   profileUnsub = null,
   adminUnsub = null,
   newGems = [],
-  scrollToPeriod = true,
   gateEpoch = 0,
   pendingRemote = null,
   approved = false;
-// Screen-only privacy: never store the reveal state in Firebase or backups.
-let privacyHidden = true;
-let calendarWindow = null;
+// Only current asset amounts are concealed. Reveal state is local to this screen.
+const revealedAssets = new Set();
+let reportRange = "month",
+  reportYear = Number(M.today().slice(0, 4));
+let wheelLast = 0,
+  wheelTravel = 0,
+  wheelTurned = false;
 const JAR_GEM_SIZE = 34;
-function updatePrivacyUI() {
-  document.documentElement.dataset.privacy = privacyHidden ? "hidden" : "shown";
-  const button = $("privacyToggle");
-  button.textContent = privacyHidden ? "金額を表示" : "金額を隠す";
-  button.setAttribute("aria-pressed", String(privacyHidden));
-  button.setAttribute(
+function assetAmount(key, n, label) {
+  const shown = revealedAssets.has(key);
+  return `<button type="button" class="asset-amount" data-act="asset-privacy" data-id="${esc(key)}" data-amount="${esc(n)}" data-label="${esc(label)}" aria-pressed="${shown}" aria-label="${esc(label)}：${shown ? "金額を隠す" : "金額を表示"}">${shown ? yen(n) : "¥*****"}</button>`;
+}
+function updateAssetAmount(b, shown) {
+  b.textContent = shown ? yen(Number(b.dataset.amount)) : "¥*****";
+  b.setAttribute("aria-pressed", String(shown));
+  b.setAttribute(
     "aria-label",
-    privacyHidden ? "金額を表示する" : "金額を隠す",
+    b.dataset.label + "：" + (shown ? "金額を隠す" : "金額を表示"),
   );
 }
-function setPrivacy(hidden) {
-  if (privacyHidden === hidden) return;
-  privacyHidden = hidden;
-  updatePrivacyUI();
-  if (!$("app").classList.contains("hidden")) render();
+function hideAssets() {
+  revealedAssets.clear();
+  document
+    .querySelectorAll(".asset-amount")
+    .forEach((b) => updateAssetAmount(b, false));
 }
 const GEM_PALETTES = {
   rose: ["#eab4ca", "#c789a5", "#d18da9"],
@@ -202,6 +206,7 @@ function toast(msg) {
   timer = setTimeout(() => $("toast").classList.add("hidden"), 3500);
 }
 function gate(msg) {
+  hideAssets();
   document.documentElement.dataset.theme = "pair";
   stopJar();
   $("gate").classList.remove("hidden");
@@ -212,8 +217,9 @@ function gate(msg) {
   $("login").classList.toggle("hidden", !!user);
 }
 function show() {
-  privacyHidden = true;
-  updatePrivacyUI();
+  hideAssets();
+  reportRange = "month";
+  reportYear = Number(M.today().slice(0, 4));
   $("gate").classList.add("hidden");
   $("app").classList.remove("hidden");
   $("navWrap").classList.remove("hidden");
@@ -265,27 +271,20 @@ async function mutate(fn) {
   }
 }
 function render() {
-  updatePrivacyUI();
   applyAppearance();
   stopJar();
   let p = period(),
-    t = M.totals(s, p),
-    bal = M.balances(s, M.today()),
-    net = sum(Object.values(bal));
-  $("period").textContent =
-    `${p.start.replaceAll("-", "/")} ～ ${p.end.replaceAll("-", "/")}`;
-  $("total").textContent = yen(t.expense);
-  $("metrics").innerHTML = [
-    ["収入", yen(t.income)],
-    ["収支", yen(t.net)],
-    ["貯金", yen(t.saving)],
-    ["純資産（現在）", yen(net)],
-  ]
-    .map(
-      ([l, v]) =>
-        `<div class="metric"><span>${l}</span><strong>${v}</strong></div>`,
-    )
-    .join("");
+    t = M.totals(s, p);
+  const yearly = tab === "report" && reportRange === "year";
+  $("periodControls").classList.toggle(
+    "hidden",
+    !["calendar", "report", "plans", "assets", "collection"].includes(tab),
+  );
+  $("period").textContent = yearly
+    ? `${reportYear}年 1/1 ～ 12/31`
+    : `${p.start.replaceAll("-", "/")} ～ ${p.end.replaceAll("-", "/")}`;
+  $("prev").setAttribute("aria-label", yearly ? "前年" : "前の期間");
+  $("next").setAttribute("aria-label", yearly ? "翌年" : "次の期間");
   $("nav").innerHTML = [
     ["calendar", "▦", "記録"],
     ["report", "◔", "分析"],
@@ -299,7 +298,6 @@ function render() {
         `<button data-tab="${id}" class="${id === tab ? "active" : ""}"><span style="font-size:23px;line-height:1">${i}</span>${n}</button>`,
     )
     .join("");
-  let old = $("calScroll")?.scrollTop || 0;
   ({
     calendar: calendar,
     report: report,
@@ -308,14 +306,7 @@ function render() {
     collection: collection,
     settings: settings,
   })[tab](p, t);
-  if (tab === "calendar") {
-    let el = $("calScroll");
-    if (scrollToPeriod) {
-      el.scrollTop = $("currentPeriod").offsetTop;
-      scrollToPeriod = false;
-    } else el.scrollTop = old;
-    attachCalendarScroll(el, p);
-  }
+  if (tab === "calendar") attachCalendarSwipe($("calScroll"));
 }
 function calendarBlock(b, p) {
   let ds = M.days(b),
@@ -344,34 +335,14 @@ function calendarBlock(b, p) {
     .join("")}</div></div>`;
 }
 function calendar(p, t) {
-  if (
-    scrollToPeriod ||
-    !calendarWindow ||
-    calendarWindow.anchor !== p.start ||
-    calendarWindow.day !== s.startDay
-  ) {
-    calendarWindow = {
-      anchor: p.start,
-      day: s.startDay,
-      first: M.bounds(M.add(p.start, -1), s.startDay).start,
-      last: M.bounds(p.next, s.startDay).start,
-    };
-  }
-  let periods = [];
-  for (
-    let b = M.bounds(calendarWindow.first, s.startDay);
-    b.start <= calendarWindow.last;
-    b = M.bounds(b.next, s.startDay)
-  )
-    periods.push(b);
-  const grid = periods.map((b) => calendarBlock(b, p)).join("");
+  const grid = calendarBlock(p, p);
   let es = s.entries.filter((e) => e.date === selected),
     r = M.reward(s, selected),
     future = selected > M.today();
   $("view").innerHTML =
     card(
       "縦スクロールカレンダー",
-      `<div class="weekdays">${["日", "月", "火", "水", "木", "金", "土"].map((d) => `<span>${d}</span>`).join("")}</div><div id="calScroll" class="calendar-scroll" style="position:relative">${grid}</div><p class="subtle">上下にスクロールすると前後の期間を順次表示します。上の矢印でも移動できます。</p>`,
+      `<div class="weekdays">${["日", "月", "火", "水", "木", "金", "土"].map((d) => `<span>${d}</span>`).join("")}</div><div id="calScroll" class="calendar-scroll" style="position:relative">${grid}</div><p class="subtle">上下にスワイプすると1期間ずつ移動します。上の矢印でも移動できます。ページ全体をスクロールする場合はカレンダーの外側を操作してください。</p>`,
     ) +
     card(
       `${selected.replaceAll("-", "/")} の記録`,
@@ -396,47 +367,87 @@ function calendar(p, t) {
         )
       : "");
 }
-function attachCalendarScroll(el, p) {
-  // Prepend while keeping the same visible day at the same screen position.
-  // Append only on demand; no Firestore reads are needed for extra periods.
-  let extending = false;
+function turnPeriod(direction) {
+  if (tab === "assets") hideAssets();
+  if (tab === "report" && reportRange === "year") {
+    reportYear = Math.min(9998, Math.max(1000, reportYear + direction));
+  } else {
+    const p = period();
+    ref = selected = direction < 0 ? M.add(p.start, -1) : p.next;
+  }
+  render();
+}
+function attachCalendarSwipe(el) {
+  // No inertial inner scrolling: a deliberate vertical swipe turns exactly one period.
+  let start = null;
   el.addEventListener(
-    "scroll",
-    () => {
-      if (extending || !el.isConnected || !calendarWindow) return;
-      const nearTop = el.scrollTop < 100;
-      const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop < 100;
-      if (!nearTop && !nearBottom) return;
-      extending = true;
-      try {
-        if (nearTop) {
-          const oldHeight = el.scrollHeight,
-            oldTop = el.scrollTop;
-          let blocks = [];
-          for (let i = 0; i < 2; i++) {
-            const b = M.bounds(M.add(calendarWindow.first, -1), s.startDay);
-            calendarWindow.first = b.start;
-            blocks.unshift(calendarBlock(b, p));
-          }
-          el.insertAdjacentHTML("afterbegin", blocks.join(""));
-          el.scrollTop = oldTop + el.scrollHeight - oldHeight;
-        } else {
-          let blocks = [];
-          for (let i = 0; i < 2; i++) {
-            const b = M.bounds(
-              M.bounds(calendarWindow.last, s.startDay).next,
-              s.startDay,
-            );
-            calendarWindow.last = b.start;
-            blocks.push(calendarBlock(b, p));
-          }
-          el.insertAdjacentHTML("beforeend", blocks.join(""));
-        }
-      } finally {
-        extending = false;
-      }
+    "touchstart",
+    (e) => {
+      start =
+        e.touches.length === 1
+          ? { x: e.touches[0].clientX, y: e.touches[0].clientY }
+          : null;
     },
     { passive: true },
+  );
+  el.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!start || e.touches.length !== 1) {
+        start = null;
+        return;
+      }
+      const dx = e.touches[0].clientX - start.x,
+        dy = e.touches[0].clientY - start.y;
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) && e.cancelable)
+        e.preventDefault();
+    },
+    { passive: false },
+  );
+  el.addEventListener("touchcancel", () => {
+    start = null;
+  });
+  el.addEventListener(
+    "touchend",
+    (e) => {
+      if (!start || e.touches.length || !e.changedTouches.length) {
+        start = null;
+        return;
+      }
+      const dx = e.changedTouches[0].clientX - start.x;
+      const dy = e.changedTouches[0].clientY - start.y;
+      start = null;
+      if (Math.abs(dy) < 65 || Math.abs(dy) < Math.abs(dx) * 1.25) return;
+      if (e.cancelable) e.preventDefault();
+      turnPeriod(dy < 0 ? 1 : -1);
+    },
+    { passive: false },
+  );
+  el.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || !e.deltaY)
+        return;
+      e.preventDefault();
+      const now = performance.now();
+      // The lock outlives the replaced calendar DOM so trackpad momentum cannot turn another page.
+      if (now - wheelLast > 250) {
+        wheelTravel = 0;
+        wheelTurned = false;
+      }
+      wheelLast = now;
+      if (wheelTurned) return;
+      const delta =
+        e.deltaY *
+        (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1);
+      if (Math.sign(wheelTravel) !== Math.sign(delta)) wheelTravel = 0;
+      wheelTravel += delta;
+      if (Math.abs(wheelTravel) >= 65) {
+        wheelTurned = true;
+        turnPeriod(wheelTravel > 0 ? 1 : -1);
+      }
+    },
+    { passive: false },
   );
 }
 function entryRow(e) {
@@ -472,29 +483,57 @@ function plans(p, t) {
     );
 }
 function report(p, t) {
-  let f = mode === "actual" ? actual : (e) => M.counted(s, e),
-    total = sum(t.es, f),
-    cats = s.categories
-      .map((c) => ({
-        ...c,
-        v: sum(
-          t.es.filter((e) => e.category === c.id),
-          f,
-        ),
-      }))
-      .sort((a, b) => b.v - a.v),
-    start = 0,
-    stops = cats
-      .filter((c) => c.v > 0)
-      .map((c) => {
-        let a = start;
-        start += (c.v / total) * 100;
-        return `${c.color} ${a}% ${start}%`;
-      });
+  const yearly = reportRange === "year";
+  const range = yearly
+    ? { start: `${reportYear}-01-01`, end: `${reportYear}-12-31` }
+    : p;
+  const f = mode === "actual" ? actual : (e) => M.counted(s, e);
+  const entries = M.totals(s, range).es.filter((e) => f(e) > 0);
+  const total = sum(entries, f);
+  const groups = new Map(
+    s.categories.map((c) => [c.id, { ...c, entries: [], v: 0 }]),
+  );
+  for (const e of entries) {
+    const id = groups.has(e.category) ? e.category : null;
+    if (!groups.has(id))
+      groups.set(id, { name: "未分類", color: "#aaa", entries: [], v: 0 });
+    const c = groups.get(id);
+    c.entries.push(e);
+    c.v += f(e);
+  }
+  const cats = [...groups.values()].sort((a, b) => b.v - a.v);
+  const color = (c) => (/^#[0-9a-f]{3,8}$/i.test(c.color) ? c.color : "#aaa");
+  let start = 0;
+  const stops = cats
+    .filter((c) => c.v > 0)
+    .map((c) => {
+      const a = start;
+      start += (c.v / total) * 100;
+      return `${color(c)} ${a}% ${start}%`;
+    });
+  const catRows = cats
+    .map(
+      (c) => `<details class="category-detail">
+    <summary class="report-row"><i class="dot" style="background:${color(c)}"></i><span class="category-name">${esc(c.name)}<small>${c.entries.length}件</small></span><strong>${yen(c.v)}</strong><span class="percent">${total ? ((100 * c.v) / total).toFixed(1) : 0}%</span><span class="detail-chevron" aria-hidden="true">›</span></summary>
+    <div class="category-entries">${
+      c.entries
+        .slice()
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .map(
+          (e) =>
+            `<div class="entry"><div class="desc"><strong>${esc(e.note || kinds[e.kind])}</strong><small>${esc(e.date)} · ${esc(kinds[e.kind])} · ${esc(mName(e.method))}</small></div><div class="value">${yen(f(e))}</div></div>`,
+        )
+        .join("") || '<p class="empty">この期間の利用なし</p>'
+    }</div></details>`,
+    )
+    .join("");
   $("view").innerHTML =
     card(
       "カテゴリ別支出",
-      `<div class="chart-mode">${btn("mode", "家計簿計上額", "counted", mode === "counted" ? "secondary active" : "secondary")}${btn("mode", "実際の利用額", "actual", mode === "actual" ? "secondary active" : "secondary")}</div><div class="donut" style="background:${total ? "conic-gradient(" + stops.join(",") + ")" : "#eeeaf2"}"><div class="donut-inner"><small>合計</small><strong>${yen(total)}</strong></div></div>${cats.map((c) => `<div class="report-row"><i class="dot" style="background:${esc(c.color)}"></i><span>${esc(c.name)}</span><strong>${yen(c.v)}</strong><span class="percent">${total ? ((100 * c.v) / total).toFixed(1) : 0}%</span></div>`).join("")}<p class="subtle">実際の利用額にはチャージ自体を含めません。</p>`,
+      `<div class="chart-mode">${btn("report-range", "月別", "month", !yearly ? "secondary active" : "secondary")}${btn("report-range", "年別", "year", yearly ? "secondary active" : "secondary")}</div>
+      <div class="chart-mode">${btn("mode", "家計簿計上額", "counted", mode === "counted" ? "secondary active" : "secondary")}${btn("mode", "実際の利用額", "actual", mode === "actual" ? "secondary active" : "secondary")}</div>
+      <div class="donut" style="background:${total ? "conic-gradient(" + stops.join(",") + ")" : "#eeeaf2"}"><div class="donut-inner"><small>${yearly ? "年間合計" : "期間合計"}</small><strong>${yen(total)}</strong></div></div>
+      <p class="subtle">カテゴリをタップすると、日付・内容・支払い方法・金額を確認できます。</p>${catRows}<p class="subtle">${yearly ? "年別は1月1日〜12月31日で集計します。" : "月別は設定した集計期間で集計します。"} 実際の利用額にはチャージ自体を含めません。</p>`,
     ) +
     card(
       "支払い方法別",
@@ -503,7 +542,7 @@ function report(p, t) {
           (m) =>
             `<div class="entry"><div class="desc"><strong>${esc(m.name)}</strong></div><div class="value">${yen(
               sum(
-                t.es.filter((e) => e.method === m.id),
+                entries.filter((e) => e.method === m.id),
                 f,
               ),
             )}</div></div>`,
@@ -511,15 +550,18 @@ function report(p, t) {
         .join("") || '<p class="empty">支払い方法を登録してください。</p>',
     ) +
     card(
-      "期間別収支（直近6期間）",
-      Array.from({ length: 6 }, (_, i) => {
-        let d = M.month(p.start, i - 5, s.startDay),
-          v = M.totals(s, M.bounds(d, s.startDay));
-        return `<div class="entry"><div class="desc"><strong>${d.slice(0, 7)}</strong><small>収入 ${yen(v.income)} / 支出 ${yen(v.expense)}</small></div><div class="value">${yen(v.net)}</div></div>`;
+      yearly ? "月別収支（1〜12月）" : "期間別収支（直近6期間）",
+      Array.from({ length: yearly ? 12 : 6 }, (_, i) => {
+        const d = yearly
+          ? `${reportYear}-${String(i + 1).padStart(2, "0")}-01`
+          : M.month(p.start, i - 5, s.startDay);
+        const b = M.bounds(d, yearly ? 1 : s.startDay);
+        const v = M.totals(s, b);
+        return `<div class="entry"><div class="desc"><strong>${yearly ? i + 1 + "月" : d.slice(0, 7)}</strong><small>収入 ${yen(v.income)} / 支出 ${yen(v.expense)}</small></div><div class="value">${yen(v.net)}</div></div>`;
       }).join(""),
     );
 }
-function assets() {
+function assets(p, t) {
   let b = M.balances(s, M.today()),
     positive = sum(
       s.accounts.filter((a) => a.type !== "card"),
@@ -532,20 +574,38 @@ function assets() {
   $("view").innerHTML =
     card(
       "資産残高（現在）",
-      `<div class="summary-grid"><div class="metric"><span>資産合計</span><strong>${yen(positive)}</strong></div><div class="metric"><span>カード未払い</span><strong>${yen(debt)}</strong></div><div class="metric"><span>純資産</span><strong>${yen(positive - debt)}</strong></div><div class="metric"><span>貯金口座残高</span><strong>${yen(
+      `<div class="summary-grid"><div class="metric"><span>資産合計</span><strong>${assetAmount("total", positive, "資産合計")}</strong></div><div class="metric"><span>カード未払い</span><strong>${assetAmount("debt", debt, "カード未払い")}</strong></div><div class="metric"><span>純資産</span><strong>${assetAmount("net", positive - debt, "純資産")}</strong></div><div class="metric"><span>貯金口座残高</span><strong>${assetAmount(
+        "saving",
         sum(
           s.accounts.filter((a) => a.type === "saving"),
           (a) => b[a.id],
         ),
-      )}</strong></div></div>${
+        "貯金口座残高",
+      )}</strong></div></div><p class="subtle">金額をタップすると、その金額だけ表示・非表示を切り替えられます。</p>${
         s.accounts
           .map((a) => {
             let st = a.type === "card" ? M.statement(s, a, M.today()) : null;
-            return `<div class="entry"><div class="desc"><strong>${esc(a.name)}</strong><small>${types[a.type]}${st ? ` · 締め ${a.closeDay}日 / 引落 ${a.dueDay}日` : ""}</small>${st ? `<small>利用期間 ${fmt(st.start)}–${fmt(st.close)}：${yen(st.use)}<br>引落予定 ${st.due}（利用額参考）</small>` : ""}</div><div class="value">${yen(a.type === "card" ? -b[a.id] : b[a.id])}<div class="row-actions">${btn("account", "編集", a.id, "iconbtn")}${btn("adjust", "残高修正", a.id, "iconbtn")}</div></div></div>`;
+            return `<div class="entry"><div class="desc"><strong>${esc(a.name)}</strong><small>${types[a.type]}${st ? ` · 締め ${a.closeDay}日 / 引落 ${a.dueDay}日` : ""}</small>${st ? `<small>利用期間 ${fmt(st.start)}–${fmt(st.close)}：${assetAmount("use:" + a.id, st.use, a.name + "の利用額")}<br>引落予定 ${st.due}（利用額参考）</small>` : ""}</div><div class="value">${assetAmount("balance:" + a.id, a.type === "card" ? -b[a.id] : b[a.id], a.name + "の残高")}<div class="row-actions">${btn("account", "編集", a.id, "iconbtn")}${btn("adjust", "残高修正", a.id, "iconbtn")}</div></div></div>`;
           })
           .join("") || '<p class="empty">最初に口座を登録してください。</p>'
       }`,
       btn("account", "＋ 口座", "", "primary"),
+    ) +
+    card(
+      "この期間の収支",
+      `<div class="summary-grid">${[
+        ["income", "収入", t.income],
+        ["expense", "支出", t.expense],
+        ["net", "収支", t.net],
+        ["saving", "貯金", t.saving],
+      ]
+        .map(
+          ([id, label, value]) =>
+            `<div class="metric"><span>${label}</span><strong>${assetAmount("period:" + id, value, label)}</strong></div>`,
+        )
+        .join(
+          "",
+        )}</div><p class="subtle">上部で期間を変更できます。現在の資産残高には影響しません。</p>`,
     ) +
     card(
       "資産の移動",
@@ -1730,38 +1790,21 @@ $("del").onclick = async () => {
   if (ok) $("dlg").close();
 };
 $("close").onclick = () => $("dlg").close();
-$("privacyToggle").onclick = () => setPrivacy(!privacyHidden);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) {
-    if (
-      document.activeElement?.matches?.(
-        "#fields input[name=amount], #fields input[name=opening], #fields input[name=target]",
-      )
-    )
-      document.activeElement.blur();
-    setPrivacy(true);
-  }
+  if (document.hidden) hideAssets();
 });
-window.addEventListener("pagehide", () => setPrivacy(true));
-$("prev").onclick = () => {
-  ref = selected = M.add(period().start, -1);
-  scrollToPeriod = true;
-  render();
-};
-$("next").onclick = () => {
-  ref = selected = period().next;
-  scrollToPeriod = true;
-  render();
-};
+window.addEventListener("pagehide", hideAssets);
+$("prev").onclick = () => turnPeriod(-1);
+$("next").onclick = () => turnPeriod(1);
 $("todayBtn").onclick = () => {
   ref = selected = M.today();
   tab = "calendar";
-  scrollToPeriod = true;
+  hideAssets();
   render();
+  window.scrollTo(0, 0);
 };
 document.addEventListener("change", (e) => {
   if (e.target.id === "startDay") {
-    scrollToPeriod = true;
     mutate((n) => (n.startDay = Number(e.target.value)));
   }
   if (["background", "recordGem", "zeroGem"].includes(e.target.id)) {
@@ -1784,8 +1827,8 @@ document.addEventListener("click", async (ev) => {
   let d = b.dataset;
   if (!approved || !user?.uid || $("app").classList.contains("hidden")) return;
   if (d.tab) {
+    if (tab !== d.tab) hideAssets();
     tab = d.tab;
-    scrollToPeriod = true;
     render();
     window.scrollTo(0, 0);
     return;
@@ -1794,12 +1837,24 @@ document.addEventListener("click", async (ev) => {
     selected = d.day;
     if (selected < period().start || selected > period().end) {
       ref = selected;
-      scrollToPeriod = true;
     }
     render();
     return;
   }
   switch (d.act) {
+    case "asset-privacy": {
+      const show = !revealedAssets.has(d.id);
+      if (show) revealedAssets.add(d.id);
+      else revealedAssets.delete(d.id);
+      updateAssetAmount(b, show);
+      break;
+    }
+    case "report-range":
+      if (d.id === "year" && reportRange !== "year")
+        reportYear = Number(ref.slice(0, 4));
+      reportRange = d.id;
+      render();
+      break;
     case "shuffle-jar":
       jarMotion?.shuffle();
       break;
@@ -2046,7 +2101,6 @@ async function showAdmin() {
                 if (wasHidden) {
                   ref = selected = M.today();
                   tab = "calendar";
-                  scrollToPeriod = true;
                   show();
                 } else render();
                 syncText("同期済み");

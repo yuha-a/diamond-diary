@@ -1287,29 +1287,6 @@ input[type="file"] {
 .calendar-scroll {
   overflow-anchor: none;
 }
-.privacy-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 10px;
-}
-.privacy-row p {
-  margin: 0;
-}
-#privacyToggle {
-  flex-shrink: 0;
-  min-height: 34px;
-}
-/* Amount inputs remain editable: focusing one explicitly reveals its value. */
-:root[data-privacy="hidden"]
-  #fields
-  :is(input[name="amount"], input[name="opening"], input[name="target"]):not(
-    :focus
-  ) {
-  -webkit-text-security: disc;
-}
-
 /* Spending plans */
 .navinner {
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -1318,4 +1295,97 @@ input[type="file"] {
   font-size: 9px;
   color: inherit;
   opacity: 0.8;
+}
+
+/* v1.4.0 — separate views, asset-only privacy and deliberate period turns. */
+.hero {
+  padding: 12px 16px;
+}
+.calendar-scroll {
+  max-height: none;
+  overflow: visible;
+  touch-action: pan-x pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.calendar-scroll .period-block {
+  margin: 4px 0 0;
+}
+.app:has(#todayBtn:not(.hidden)) {
+  padding-bottom: calc(144px + env(safe-area-inset-bottom, 0px));
+}
+.floating-today {
+  position: fixed;
+  right: max(18px, calc((100vw - 720px) / 2 + 18px));
+  bottom: calc(75px + env(safe-area-inset-bottom, 0px));
+  z-index: 6;
+  padding: 10px 18px;
+  min-height: 44px;
+  font-weight: 700;
+  background: linear-gradient(110deg, var(--accent-a), var(--accent-b));
+  color: var(--accent-ink);
+  border-color: var(--accent-border);
+  box-shadow: 0 4px 16px #35374b26;
+}
+.asset-amount {
+  padding: 0;
+  font: inherit;
+  font-weight: inherit;
+  color: var(--ink);
+  text-align: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 4px;
+  min-height: 28px;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.summary-grid .asset-amount {
+  min-height: 38px;
+}
+.category-detail {
+  border-bottom: 1px solid var(--line);
+}
+.category-detail:last-of-type {
+  border-bottom: 0;
+}
+.category-detail summary {
+  cursor: pointer;
+  list-style: none;
+  grid-template-columns: 10px minmax(0, 1fr) auto auto 12px;
+  border-bottom: 0;
+}
+.category-detail summary::-webkit-details-marker {
+  display: none;
+}
+.category-name {
+  overflow-wrap: anywhere;
+}
+.category-name small {
+  display: block;
+}
+.detail-chevron {
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  transition: transform 0.15s;
+}
+.category-detail[open] .detail-chevron {
+  transform: rotate(90deg);
+}
+.category-entries {
+  padding: 0 8px 8px 14px;
+  background: var(--soft);
+  border-radius: 10px;
+}
+.category-entries .entry {
+  border-color: var(--line);
+}
+@media (max-width: 380px) {
+  .category-detail summary {
+    gap: 5px;
+  }
+  .category-detail .percent {
+    min-width: 36px;
+  }
 }
