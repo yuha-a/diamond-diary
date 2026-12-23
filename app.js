@@ -1049,7 +1049,7 @@ function mountJar(dates, fresh, periodKey) {
       "aria-pressed",
       String(jarPrefs.tilt || jarPrefs.shake),
     );
-    sound.textContent = `音 ${jarPrefs.sound ? "ON" : "OFF"}`;
+    sound.textContent = `音 ${jarPrefs.sound ? "OFF" : "ON"}`;
     sound.setAttribute("aria-pressed", String(jarPrefs.sound));
   }
   function watchReadings() {
