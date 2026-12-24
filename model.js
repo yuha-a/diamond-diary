@@ -95,6 +95,34 @@
         for (let [id, v] of movements(e)) if (id in r) r[id] += v;
     return r;
   }
+  // Read-only ledger history. Uses the same signed movements as balances().
+  function accountHistory(s, id, until = today()) {
+    const account = get(s, id);
+    if (!account) return [];
+    const rows = [];
+    if (account.openingDate <= until)
+      rows.push({
+        date: account.openingDate,
+        index: -1,
+        opening: true,
+        delta: account.opening,
+      });
+    s.entries.forEach((entry, index) => {
+      if (entry.date > until) return;
+      const legs = movements(entry).filter(([accountId]) => accountId === id);
+      if (legs.length)
+        rows.push({
+          entry,
+          date: entry.date,
+          index,
+          opening: false,
+          delta: sum(legs, (x) => x[1]),
+        });
+    });
+    rows.sort((a, b) => a.date.localeCompare(b.date) || a.index - b.index);
+    let balance = 0;
+    return rows.map((row) => ({ ...row, balance: (balance += row.delta) }));
+  }
   function totals(s, b) {
     let es = s.entries.filter((e) => e.date >= b.start && e.date <= b.end),
       income = sum(
@@ -246,6 +274,7 @@
     counted,
     movements,
     balances,
+    accountHistory,
     totals,
     reward,
     validate,

@@ -73,6 +73,14 @@ let reportRange = "month",
 let wheelLast = 0,
   wheelTravel = 0,
   wheelTurned = false;
+let dayWheelLast = 0,
+  dayWheelTravel = 0,
+  dayWheelTurned = false;
+let historyAccount = "",
+  historyMode = "account",
+  historyRange = "all",
+  historyDirection = "all",
+  historyLimit = 30;
 const JAR_GEM_SIZE = 34;
 function assetAmount(key, n, label) {
   const shown = revealedAssets.has(key);
@@ -218,6 +226,11 @@ function gate(msg) {
 }
 function show() {
   hideAssets();
+  historyAccount = "";
+  historyMode = "account";
+  historyRange = "all";
+  historyDirection = "all";
+  historyLimit = 30;
   reportRange = "month";
   reportYear = Number(M.today().slice(0, 4));
   $("gate").classList.add("hidden");
@@ -306,7 +319,10 @@ function render() {
     collection: collection,
     settings: settings,
   })[tab](p, t);
-  if (tab === "calendar") attachCalendarSwipe($("calScroll"));
+  if (tab === "calendar") {
+    attachCalendarSwipe($("calScroll"));
+    attachDaySwipe($("dailyRecord"));
+  }
 }
 function calendarBlock(b, p) {
   let ds = M.days(b),
@@ -344,11 +360,14 @@ function calendar(p, t) {
       "縦スクロールカレンダー",
       `<div class="weekdays">${["日", "月", "火", "水", "木", "金", "土"].map((d) => `<span>${d}</span>`).join("")}</div><div id="calScroll" class="calendar-scroll" style="position:relative">${grid}</div><p class="subtle">上下にスワイプすると1期間ずつ移動します。上の矢印でも移動できます。ページ全体をスクロールする場合はカレンダーの外側を操作してください。</p>`,
     ) +
+    '<div id="dailyRecord" class="daily-swipe">' +
     card(
-      `${selected.replaceAll("-", "/")} の記録`,
-      es.map(entryRow).join("") || '<p class="empty">記録なし</p>',
+      "日別の記録",
+      `<div class="day-controls"><button type="button" class="arrow" data-act="day-shift" data-id="-1" aria-label="前の日">‹</button><strong>${selected.replaceAll("-", "/")}${selected === M.today() ? "（今日）" : ""}</strong><button type="button" class="arrow" data-act="day-shift" data-id="1" aria-label="次の日">›</button></div><p class="subtle day-swipe-hint">左右にスワイプして日付を変更</p>` +
+        (es.map(entryRow).join("") || '<p class="empty">記録なし</p>'),
       future ? "" : btn("entry", "＋ 記録", "", "primary"),
     ) +
+    "</div>" +
     card(
       "この日の支出予定",
       (s.plans || [])
@@ -445,6 +464,102 @@ function attachCalendarSwipe(el) {
       if (Math.abs(wheelTravel) >= 65) {
         wheelTurned = true;
         turnPeriod(wheelTravel > 0 ? 1 : -1);
+      }
+    },
+    { passive: false },
+  );
+}
+function moveDay(direction) {
+  if (tab !== "calendar" || $("dlg").open || ![-1, 1].includes(direction))
+    return;
+  const oldTop = $("dailyRecord")?.getBoundingClientRect().top;
+  selected = M.add(selected, direction);
+  if (selected < period().start || selected > period().end) ref = selected;
+  render();
+  // Keep the record panel at the same screen position even when a month crosses
+  // a boundary and the number of calendar rows changes.
+  const nextTop = $("dailyRecord")?.getBoundingClientRect().top;
+  if (Number.isFinite(oldTop) && Number.isFinite(nextTop))
+    window.scrollBy(0, nextTop - oldTop);
+}
+function attachDaySwipe(el) {
+  if (!el) return;
+  let start = null;
+  el.addEventListener(
+    "touchstart",
+    (e) => {
+      start =
+        e.touches.length === 1
+          ? { x: e.touches[0].clientX, y: e.touches[0].clientY, axis: "" }
+          : null;
+    },
+    { passive: true },
+  );
+  el.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!start || e.touches.length !== 1) {
+        start = null;
+        return;
+      }
+      const dx = e.touches[0].clientX - start.x,
+        dy = e.touches[0].clientY - start.y;
+      if (!start.axis && Math.max(Math.abs(dx), Math.abs(dy)) > 12)
+        start.axis = Math.abs(dx) > Math.abs(dy) * 1.25 ? "x" : "y";
+      if (start.axis === "x" && e.cancelable) e.preventDefault();
+    },
+    { passive: false },
+  );
+  el.addEventListener("touchcancel", () => {
+    start = null;
+  });
+  el.addEventListener(
+    "touchend",
+    (e) => {
+      if (!start || e.touches.length || !e.changedTouches.length) {
+        start = null;
+        return;
+      }
+      const dx = e.changedTouches[0].clientX - start.x,
+        dy = e.changedTouches[0].clientY - start.y;
+      const axis = start.axis;
+      start = null;
+      if (
+        axis === "y" ||
+        Math.abs(dx) < 60 ||
+        Math.abs(dx) < Math.abs(dy) * 1.25
+      )
+        return;
+      if (e.cancelable) e.preventDefault();
+      moveDay(dx < 0 ? 1 : -1);
+    },
+    { passive: false },
+  );
+  el.addEventListener(
+    "wheel",
+    (e) => {
+      if (
+        e.ctrlKey ||
+        !e.deltaX ||
+        Math.abs(e.deltaX) < Math.abs(e.deltaY) * 1.25
+      )
+        return;
+      e.preventDefault();
+      const now = performance.now();
+      if (now - dayWheelLast > 250) {
+        dayWheelTravel = 0;
+        dayWheelTurned = false;
+      }
+      dayWheelLast = now;
+      if (dayWheelTurned) return;
+      const delta =
+        e.deltaX *
+        (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1);
+      if (Math.sign(dayWheelTravel) !== Math.sign(delta)) dayWheelTravel = 0;
+      dayWheelTravel += delta;
+      if (Math.abs(dayWheelTravel) >= 60) {
+        dayWheelTurned = true;
+        moveDay(dayWheelTravel > 0 ? 1 : -1);
       }
     },
     { passive: false },
@@ -561,6 +676,77 @@ function report(p, t) {
       }).join(""),
     );
 }
+function historyView(p) {
+  if (!s.accounts.some((x) => x.id === historyAccount))
+    historyAccount = s.accounts[0]?.id || "";
+  const account = M.get(s, historyAccount);
+  const inRange = (date) =>
+    historyRange === "all" || (date >= p.start && date <= p.end);
+  const order = (a, b) => b.date.localeCompare(a.date) || b.index - a.index;
+  const signedYen = (n) => (n > 0 ? "+" : n < 0 ? "−" : "") + yen(Math.abs(n));
+  const income = historyMode === "income";
+  const cardAccount = account?.type === "card";
+  let records;
+  if (income) {
+    records = s.entries
+      .map((entry, index) => ({ entry, index, date: entry.date }))
+      .filter((x) => x.entry.kind === "income" && inRange(x.date))
+      .sort(order);
+  } else {
+    records = account
+      ? M.accountHistory(s, account.id, M.today())
+          .filter(
+            (x) =>
+              inRange(x.date) &&
+              (historyDirection === "all" ||
+                (!x.opening &&
+                  (historyDirection === "out" ? x.delta < 0 : x.delta > 0))),
+          )
+          .sort(order)
+      : [];
+  }
+  const rows = records
+    .slice(0, historyLimit)
+    .map((x) => {
+      const e = x.entry;
+      if (income)
+        return `<div class="entry"><div class="desc"><strong>${esc(e.note || "収入")}</strong><small>${esc(e.date)} · ${esc(aName(e.to))}${e.ruleId ? " · 定期" : ""}</small></div><div class="value positive">${signedYen(e.amount)}</div>${btn("entry", "編集", e.id, "iconbtn")}</div>`;
+      const delta = cardAccount ? -x.delta : x.delta;
+      const balance = cardAccount ? -x.balance : x.balance;
+      const other = x.opening
+        ? ""
+        : e.from === account.id && e.to
+          ? " → " + aName(e.to)
+          : e.to === account.id && e.from
+            ? " ← " + aName(e.from)
+            : "";
+      const details = x.opening
+        ? "開始残高"
+        : [
+            kinds[e.kind],
+            e.method && mName(e.method),
+            e.category && cName(e.category),
+          ]
+            .filter(Boolean)
+            .join(" · ") + other;
+      const label = cardAccount ? "未払い残高" : "取引後残高";
+      const id = "history:" + account.id + ":" + (x.opening ? "opening" : e.id);
+      return `<div class="entry history-entry"><div class="desc"><strong>${esc(x.opening ? "開始残高" : e.note || kinds[e.kind])}</strong><small>${esc(x.date)} · ${esc(details)}</small></div><div class="value"><div class="${delta < 0 ? "negative" : "positive"}">${x.opening ? "—" : signedYen(delta)}</div><small>${label} ${assetAmount(id, balance, label)}</small></div>${!x.opening && e.kind !== "adjust" ? btn("entry", "編集", e.id, "iconbtn") : ""}</div>`;
+    })
+    .join("");
+  return `<div class="chart-mode">${btn("history-mode", "口座別", "account", !income ? "secondary active" : "secondary")}${btn("history-mode", "収入一覧", "income", income ? "secondary active" : "secondary")}</div>
+    <div class="history-filters">${!income ? `<label>口座<select id="historyAccount" aria-label="口座">${s.accounts.map((x) => opt(x.id, x.name, historyAccount)).join("")}</select></label>` : ""}
+    <label>期間<select id="historyRange">${opt("all", "全期間", historyRange)}${opt("period", "上部の集計期間", historyRange)}</select></label>
+    ${!income ? `<label>種類<select id="historyDirection">${opt("all", "すべて", historyDirection)}${opt("out", cardAccount ? "利用・未払い増" : "出金・支払い", historyDirection)}${opt("in", cardAccount ? "返済・未払い減" : "入金・チャージ", historyDirection)}</select></label>` : ""}</div>
+    <p class="subtle">${income ? "収入として登録した記録を表示します。チャージや振替は含みません。" : cardAccount ? "＋は未払い残高の増加、−は減少。取引後の残高はタップで表示できます。" : "＋は入金、−は出金。取引後の残高はタップで表示できます。"}${income ? "" : " 同じ日の取引は登録データの順序で計算します。"}</p>
+    <p class="history-count">${records.length}件</p>${rows || '<p class="empty">該当する記録なし</p>'}
+    ${records.length > historyLimit ? btn("history-more", "さらに表示 (" + Math.min(30, records.length - historyLimit) + "件)", "", "secondary full") : ""}`;
+}
+function refreshHistory() {
+  // Rebuilding just this panel leaves scroll position and the rest of the assets view intact.
+  if ($("accountHistory"))
+    $("accountHistory").innerHTML = historyView(period());
+}
 function assets(p, t) {
   let b = M.balances(s, M.today()),
     positive = sum(
@@ -585,7 +771,7 @@ function assets(p, t) {
         s.accounts
           .map((a) => {
             let st = a.type === "card" ? M.statement(s, a, M.today()) : null;
-            return `<div class="entry"><div class="desc"><strong>${esc(a.name)}</strong><small>${types[a.type]}${st ? ` · 締め ${a.closeDay}日 / 引落 ${a.dueDay}日` : ""}</small>${st ? `<small>利用期間 ${fmt(st.start)}–${fmt(st.close)}：${assetAmount("use:" + a.id, st.use, a.name + "の利用額")}<br>引落予定 ${st.due}（利用額参考）</small>` : ""}</div><div class="value">${assetAmount("balance:" + a.id, a.type === "card" ? -b[a.id] : b[a.id], a.name + "の残高")}<div class="row-actions">${btn("account", "編集", a.id, "iconbtn")}${btn("adjust", "残高修正", a.id, "iconbtn")}</div></div></div>`;
+            return `<div class="entry"><div class="desc"><strong>${esc(a.name)}</strong><small>${types[a.type]}${st ? ` · 締め ${a.closeDay}日 / 引落 ${a.dueDay}日` : ""}</small>${st ? `<small>利用期間 ${fmt(st.start)}–${fmt(st.close)}：${assetAmount("use:" + a.id, st.use, a.name + "の利用額")}<br>引落予定 ${st.due}（利用額参考）</small>` : ""}</div><div class="value">${assetAmount("balance:" + a.id, a.type === "card" ? -b[a.id] : b[a.id], a.name + "の残高")}<div class="row-actions">${btn("account-history", "履歴", a.id, "iconbtn")}${btn("account", "編集", a.id, "iconbtn")}${btn("adjust", "残高修正", a.id, "iconbtn")}</div></div></div>`;
           })
           .join("") || '<p class="empty">最初に口座を登録してください。</p>'
       }`,
@@ -610,7 +796,8 @@ function assets(p, t) {
     card(
       "資産の移動",
       `<div class="actions">${btn("kind", "振替", "transfer")}${btn("kind", "貯金", "saving")}${btn("kind", "カード引落", "settle")}</div><p class="subtle">振替・貯金・カード引落は支出に二重計上しません。カード引落は手動記録です。</p>`,
-    );
+    ) +
+    card("入出金履歴", `<div id="accountHistory">${historyView(p)}</div>`);
 }
 
 /* v1.2: display-only interactive jar. No changes to financial or reward data. */
@@ -1049,7 +1236,7 @@ function mountJar(dates, fresh, periodKey) {
       "aria-pressed",
       String(jarPrefs.tilt || jarPrefs.shake),
     );
-    sound.textContent = `音 ${jarPrefs.sound ? "OFF" : "ON"}`;
+    sound.textContent = `音 ${jarPrefs.sound ? "ON" : "OFF"}`;
     sound.setAttribute("aria-pressed", String(jarPrefs.sound));
   }
   function watchReadings() {
@@ -1804,6 +1991,22 @@ $("todayBtn").onclick = () => {
   window.scrollTo(0, 0);
 };
 document.addEventListener("change", (e) => {
+  if (
+    tab === "assets" &&
+    ["historyAccount", "historyRange", "historyDirection"].includes(e.target.id)
+  ) {
+    if (e.target.id === "historyAccount") {
+      historyAccount = e.target.value;
+      historyDirection = "all";
+    } else if (e.target.id === "historyRange") historyRange = e.target.value;
+    else historyDirection = e.target.value;
+    historyLimit = 30;
+    // Hide any previously revealed running balances when changing filters.
+    for (const key of revealedAssets)
+      if (key.startsWith("history:")) revealedAssets.delete(key);
+    refreshHistory();
+    return;
+  }
   if (e.target.id === "startDay") {
     mutate((n) => (n.startDay = Number(e.target.value)));
   }
@@ -1842,6 +2045,30 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   switch (d.act) {
+    case "day-shift":
+      moveDay(Number(d.id));
+      break;
+    case "account-history":
+      historyMode = "account";
+      historyAccount = d.id;
+      historyDirection = "all";
+      historyLimit = 30;
+      for (const key of revealedAssets)
+        if (key.startsWith("history:")) revealedAssets.delete(key);
+      refreshHistory();
+      $("accountHistory")?.scrollIntoView({ block: "start" });
+      break;
+    case "history-mode":
+      historyMode = d.id === "income" ? "income" : "account";
+      historyLimit = 30;
+      for (const key of revealedAssets)
+        if (key.startsWith("history:")) revealedAssets.delete(key);
+      refreshHistory();
+      break;
+    case "history-more":
+      historyLimit += 30;
+      refreshHistory();
+      break;
     case "asset-privacy": {
       const show = !revealedAssets.has(d.id);
       if (show) revealedAssets.add(d.id);
