@@ -76,6 +76,14 @@ let wheelLast = 0,
 let dayWheelLast = 0,
   dayWheelTravel = 0,
   dayWheelTurned = false;
+let searchOpen = false,
+  searchQuery = "",
+  searchLimit = 30;
+function closeSearch() {
+  searchOpen = false;
+  searchQuery = "";
+  searchLimit = 30;
+}
 let historyAccount = "",
   historyMode = "account",
   historyRange = "all",
@@ -214,6 +222,7 @@ function toast(msg) {
   timer = setTimeout(() => $("toast").classList.add("hidden"), 3500);
 }
 function gate(msg) {
+  closeSearch();
   hideAssets();
   document.documentElement.dataset.theme = "pair";
   stopJar();
@@ -225,6 +234,7 @@ function gate(msg) {
   $("login").classList.toggle("hidden", !!user);
 }
 function show() {
+  closeSearch();
   hideAssets();
   historyAccount = "";
   historyMode = "account";
@@ -291,7 +301,10 @@ function render() {
   const yearly = tab === "report" && reportRange === "year";
   $("periodControls").classList.toggle(
     "hidden",
-    !["calendar", "report", "plans", "assets", "collection"].includes(tab),
+    !(
+      ["calendar", "report", "plans", "assets", "collection"].includes(tab) &&
+      !(tab === "calendar" && searchOpen)
+    ),
   );
   $("period").textContent = yearly
     ? `${reportYear}年 1/1 ～ 12/31`
@@ -311,6 +324,10 @@ function render() {
         `<button data-tab="${id}" class="${id === tab ? "active" : ""}"><span style="font-size:23px;line-height:1">${i}</span>${n}</button>`,
     )
     .join("");
+  if (tab === "calendar" && searchOpen) {
+    searchView();
+    return;
+  }
   ({
     calendar: calendar,
     report: report,
@@ -359,6 +376,7 @@ function calendar(p, t) {
     card(
       "縦スクロールカレンダー",
       `<div class="weekdays">${["日", "月", "火", "水", "木", "金", "土"].map((d) => `<span>${d}</span>`).join("")}</div><div id="calScroll" class="calendar-scroll" style="position:relative">${grid}</div><p class="subtle">上下にスワイプすると1期間ずつ移動します。上の矢印でも移動できます。ページ全体をスクロールする場合はカレンダーの外側を操作してください。</p>`,
+      btn("search-open", "検索", "", "secondary"),
     ) +
     '<div id="dailyRecord" class="daily-swipe">' +
     card(
@@ -385,6 +403,90 @@ function calendar(p, t) {
           `<p>${r ? gem(r, 22) + " " + (r === "blue" ? "0円Day" : "記録Day") : "未記録の日です"}</p><div class="actions">${!es.length ? btn("closed", s.closed[selected] ? "0円Dayを取り消す" : "0円Dayを記録") : ""}${r ? `<button class="primary" data-act="claim" ${s.claimed[selected] ? "disabled" : ""}>${s.claimed[selected] ? "獲得済み" : "ダイヤを獲得"}</button>` : ""}</div>`,
         )
       : "");
+}
+// Search is local to the signed-in user's already-loaded ledger.
+const normalizeSearch = (v) =>
+  String(v ?? "")
+    .normalize("NFKC")
+    .toLowerCase();
+function matchingEntries(query) {
+  const terms = normalizeSearch(query).trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  return s.entries
+    .map((entry, index) => ({ entry, index }))
+    .filter(({ entry: e }) => {
+      const date = M.date(e.date);
+      const searchable = normalizeSearch(
+        [
+          e.note,
+          kinds[e.kind],
+          e.method && mName(e.method),
+          e.category && cName(e.category),
+          e.from && aName(e.from),
+          e.to && aName(e.to),
+          e.date,
+          e.date.replaceAll("-", "/"),
+          fmt(e.date),
+          `${date.getMonth() + 1}/${date.getDate()}`,
+          `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`,
+          e.amount,
+          yen(e.amount),
+          e.ruleId ? "定期" : "",
+        ]
+          .filter((x) => x !== "" && x != null)
+          .join(" "),
+      );
+      return terms.every((term) => searchable.includes(term));
+    })
+    .sort(
+      (a, b) => b.entry.date.localeCompare(a.entry.date) || b.index - a.index,
+    )
+    .map((x) => x.entry);
+}
+function searchResults() {
+  const target = $("searchResults");
+  if (!target) return;
+  if (!searchQuery.trim()) {
+    target.innerHTML = '<p class="empty">キーワードを入力してください。</p>';
+    return;
+  }
+  const matches = matchingEntries(searchQuery);
+  target.innerHTML =
+    `<p class="history-count" role="status">${matches.length}件の記録</p>` +
+    (matches
+      .slice(0, searchLimit)
+      .map((e) => {
+        const accounts = [e.from && aName(e.from), e.to && aName(e.to)]
+          .filter(Boolean)
+          .join(" → ");
+        const meta = [
+          kinds[e.kind],
+          e.method && mName(e.method),
+          e.category && cName(e.category),
+          accounts,
+          e.ruleId ? "定期" : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return `<div class="search-result"><div class="entry"><div class="desc"><strong>${esc(e.note || kinds[e.kind])}</strong><small>${esc(e.date)} · ${esc(meta)}</small></div><div class="value">${yen(e.amount)}${["expense", "charge"].includes(e.kind) ? `<small>計上 ${yen(M.counted(s, e))}</small>` : ""}</div></div><div class="row-actions">${btn("search-day", "日付へ", e.id, "iconbtn")}${e.kind === "adjust" ? "" : btn("entry", "編集", e.id, "iconbtn")}</div></div>`;
+      })
+      .join("") || '<p class="empty">該当する記録なし</p>') +
+    (matches.length > searchLimit
+      ? btn(
+          "search-more",
+          "さらに表示 (" + Math.min(30, matches.length - searchLimit) + "件)",
+          "",
+          "secondary full",
+        )
+      : "");
+}
+function searchView() {
+  $("view").innerHTML = card(
+    "記録を検索",
+    `<div class="record-search"><label for="recordSearch">全期間の記録</label><div class="search-input-row"><input type="search" id="recordSearch" value="${esc(searchQuery)}" placeholder="内容・カテゴリ・口座・金額など" maxlength="200" autocomplete="off" enterkeyhint="search"><button type="button" class="iconbtn" data-act="search-clear">クリア</button></div><p class="subtle">複数のキーワードはスペースで区切って検索できます。</p></div><div id="searchResults"></div>`,
+    btn("search-close", "カレンダーへ戻る", "", "secondary"),
+  );
+  searchResults();
 }
 function turnPeriod(direction) {
   if (tab === "assets") hideAssets();
@@ -1984,12 +2086,20 @@ window.addEventListener("pagehide", hideAssets);
 $("prev").onclick = () => turnPeriod(-1);
 $("next").onclick = () => turnPeriod(1);
 $("todayBtn").onclick = () => {
+  closeSearch();
   ref = selected = M.today();
   tab = "calendar";
   hideAssets();
   render();
   window.scrollTo(0, 0);
 };
+document.addEventListener("input", (e) => {
+  if (tab !== "calendar" || !searchOpen || e.target.id !== "recordSearch")
+    return;
+  searchQuery = e.target.value;
+  searchLimit = 30;
+  searchResults();
+});
 document.addEventListener("change", (e) => {
   if (
     tab === "assets" &&
@@ -2030,6 +2140,7 @@ document.addEventListener("click", async (ev) => {
   let d = b.dataset;
   if (!approved || !user?.uid || $("app").classList.contains("hidden")) return;
   if (d.tab) {
+    closeSearch();
     if (tab !== d.tab) hideAssets();
     tab = d.tab;
     render();
@@ -2045,6 +2156,39 @@ document.addEventListener("click", async (ev) => {
     return;
   }
   switch (d.act) {
+    case "search-open":
+      searchOpen = true;
+      render();
+      window.scrollTo(0, 0);
+      $("recordSearch")?.focus();
+      break;
+    case "search-close":
+      closeSearch();
+      render();
+      window.scrollTo(0, 0);
+      break;
+    case "search-clear":
+      searchQuery = "";
+      searchLimit = 30;
+      if ($("recordSearch")) {
+        $("recordSearch").value = "";
+        $("recordSearch").focus();
+      }
+      searchResults();
+      break;
+    case "search-more":
+      searchLimit += 30;
+      searchResults();
+      break;
+    case "search-day": {
+      const entry = s.entries.find((e) => e.id === d.id);
+      if (!entry) break;
+      closeSearch();
+      ref = selected = entry.date;
+      render();
+      $("dailyRecord")?.scrollIntoView({ block: "start" });
+      break;
+    }
     case "day-shift":
       moveDay(Number(d.id));
       break;

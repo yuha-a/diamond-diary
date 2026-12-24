@@ -1447,3 +1447,44 @@ input[type="file"] {
 #accountHistory {
   scroll-margin-top: 16px;
 }
+
+/* v1.4.2 — global record search */
+.record-search label {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+.search-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.search-input-row input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+.search-input-row button {
+  flex: 0 0 auto;
+  min-height: 44px;
+}
+.search-result {
+  padding: 5px 0 10px;
+  border-bottom: 1px solid var(--line);
+}
+.search-result .entry {
+  border-bottom: 0;
+}
+.search-result .row-actions {
+  justify-content: flex-end;
+}
+.search-result:last-of-type {
+  border-bottom: 0;
+}
+#searchResults > .full {
+  margin-top: 10px;
+}
+#dailyRecord {
+  scroll-margin-top: 12px;
+}
